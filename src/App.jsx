@@ -223,13 +223,99 @@ function lookupCard(name, wantedType = null) {
   const compact = raw.replace(/[^a-z0-9]/gi, "");
   const compactFirst = first.replace(/[^a-z0-9]/gi, "");
 
-  let candidates = [];
+  // Legends are special in Riot's card data.
+  //
+  // A decklist/display name may be:
+  //   "Kennen, Heart of the Tempest"
+  //
+  // while the Legend card object itself is stored as:
+  //   name: "Heart of the Tempest"
+  //   type: "Legend"
+  //
+  // Therefore, for Legend slots we must match the SUBTITLE (everything
+  // after the first comma), not the champion/character name before it.
+  if (wantedType === "Legend") {
+    const legendName = raw.includes(",")
+      ? raw.split(",").slice(1).join(",").trim()
+      : raw;
 
-  for (const key of [raw, first, compact, compactFirst]) {
+    const compactLegendName = legendName.replace(/[^a-z0-9]/gi, "");
+
+    const legendCandidates = legendsArr.filter((c) => {
+      const names = [c.name, c.cleanName]
+        .filter(Boolean)
+        .map((v) => normalizeName(v));
+
+      return names.some(
+        (v) =>
+          v === legendName ||
+          v.replace(/[^a-z0-9]/gi, "") === compactLegendName
+      );
+    });
+
+    if (legendCandidates.length) {
+      // Prefer a normal/base printing when the API exposes variant flags.
+      return (
+        legendCandidates.find(
+          (c) => !c.isVariant && !c.isAltArt && !c.isSigned
+        ) ||
+        legendCandidates.find((c) => !c.isVariant) ||
+        legendCandidates[0]
+      );
+    }
+
+    // IMPORTANT: never fall through to the generic "Kennen" lookup for a
+    // Legend slot, because that can resolve to Kennen's Champion/Unit card.
+    return null;
+  }
+
+  const normalizedNames = (c) =>
+    [c.name, c.cleanName].filter(Boolean).map((v) => normalizeName(v));
+  const compactNames = (c) =>
+    normalizedNames(c).map((v) => v.replace(/[^a-z0-9]/gi, ""));
+
+  // 1) Prefer an exact full-name match first.
+  //    IMPORTANT: do not reject an exact name just because the API's type
+  //    label differs from our UI slot label ("Legend"/"Champion").
+  let exactCandidates = [];
+  for (const key of [raw, compact]) {
+    const arr = cardMap.get(key);
+    if (arr?.length) exactCandidates.push(...arr);
+  }
+  exactCandidates = dedupeCards(exactCandidates);
+
+  const exactFullMatches = exactCandidates.filter(
+    (c) => normalizedNames(c).includes(raw) || compactNames(c).includes(compact)
+  );
+
+  if (exactFullMatches.length) {
+    // Use the requested slot only as a tie-breaker among exact-name matches.
+    // Champion cards are commonly primary type "Unit" with a Champion label.
+    const matchesWantedType = (c) => {
+      if (!wantedType) return true;
+      if (c.type === wantedType) return true;
+
+      const labels = [
+        ...(Array.isArray(c.cardTypeLabels) ? c.cardTypeLabels : []),
+        ...(Array.isArray(c.typeLabels) ? c.typeLabels : []),
+        ...(Array.isArray(c.subtypes) ? c.subtypes : []),
+        ...(Array.isArray(c.tags) ? c.tags : []),
+      ].map((x) => String(x).toLowerCase());
+
+      return labels.includes(String(wantedType).toLowerCase());
+    };
+
+    return exactFullMatches.find(matchesWantedType) || exactFullMatches[0];
+  }
+
+  // 2) Only after exact matching fails, try the comma-stripped aliases.
+  let candidates = [];
+  for (const key of [first, compactFirst]) {
     const arr = cardMap.get(key);
     if (arr?.length) candidates.push(...arr);
   }
 
+  // 3) Last-resort prefix search.
   if (!candidates.length && first.length > 2) {
     for (const [k, arr] of cardMap.entries()) {
       if (k.startsWith(first) || k.startsWith(compactFirst)) candidates.push(...arr);
@@ -238,11 +324,11 @@ function lookupCard(name, wantedType = null) {
 
   candidates = dedupeCards(candidates);
 
-  if (!candidates.length) return null;
-
+  // For ambiguous/broad matches, prefer the requested type when available,
+  // but don't return null solely because the backend uses a different label.
   if (wantedType) {
-    const exactType = candidates.find((c) => c.type === wantedType);
-    if (exactType) return exactType;
+    const typed = candidates.find((c) => c.type === wantedType);
+    if (typed) return typed;
   }
 
   return candidates[0] || null;
@@ -276,6 +362,8 @@ function Thumb({
 }) {
   const [fail, setFail] = useState(false);
   const card = lookupCard(name, wantedType);
+
+  useEffect(() => setFail(false), [name, card?.imageUrl]);
 
   return (
     <div
@@ -318,6 +406,8 @@ function Thumb({
 function FullCard({ name, wantedType = null, w = 120, h = 168 }) {
   const [fail, setFail] = useState(false);
   const card = lookupCard(name, wantedType);
+
+  useEffect(() => setFail(false), [name, card?.imageUrl]);
 
   return (
     <div
@@ -363,6 +453,8 @@ function FullCard({ name, wantedType = null, w = 120, h = 168 }) {
 function BfCard({ name, note }) {
   const [fail, setFail] = useState(false);
   const card = lookupCard(name);
+
+  useEffect(() => setFail(false), [name, card?.imageUrl]);
 
   return (
     <div
@@ -442,6 +534,8 @@ function BfCard({ name, note }) {
 function Badge({ name, count, isOut }) {
   const [fail, setFail] = useState(false);
   const card = lookupCard(name);
+
+  useEffect(() => setFail(false), [name, card?.imageUrl]);
 
   return (
     <span
@@ -533,7 +627,102 @@ function RuneRow({ name, count }) {
 }
 
 // ── LEGEND DROPDOWN ────────────────────────────────────────────────────────
-function LegendDropdown({ value, onChange, placeholder = "Select legend..." }) {
+function getLegendTitle(legend) {
+  return (legend?.cleanName || legend?.name || "").split(",")[0];
+}
+
+function getMatchupLegendIds(matchup) {
+  const ids = Array.isArray(matchup?.legendIds)
+    ? matchup.legendIds
+    : matchup?.legendId
+      ? [matchup.legendId]
+      : [];
+
+  return [...new Set(ids.filter(Boolean))];
+}
+
+function getMatchupLegends(matchup) {
+  return getMatchupLegendIds(matchup)
+    .map((id) => legendsArr.find((l) => l.id === id))
+    .filter(Boolean);
+}
+
+function LegendMiniCard({ legend, fallback = "?", matchupType = "Even Matchup", w = 28, h = 39 }) {
+  const [fail, setFail] = useState(false);
+  const title = getLegendTitle(legend);
+
+  useEffect(() => setFail(false), [legend?.id, legend?.imageUrl]);
+
+  return (
+    <div
+      style={{
+        width: w,
+        height: h,
+        borderRadius: 4,
+        overflow: "hidden",
+        flexShrink: 0,
+        border: `1px solid ${MATCHUP_COLOR[matchupType] || "rgba(255,255,255,0.22)"}66`,
+        background: "#1a0808",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+      title={title}
+    >
+      {legend?.imageUrl && !fail ? (
+        <img
+          src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(legend.imageUrl)}`}
+          alt={title}
+          onError={() => setFail(true)}
+          style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
+        />
+      ) : (
+        <div
+          style={{
+            width: "100%",
+            height: "100%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            fontSize: Math.max(10, Math.round(w * 0.4)),
+            color: MATCHUP_COLOR[matchupType] || "#ff9060",
+            fontWeight: 900,
+            fontFamily: "'Cinzel',serif",
+          }}
+        >
+          {(title || fallback || "?").charAt(0)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LegendImageStrip({ legends, fallback, matchupType, cardWidth = 27, cardHeight = 38, maxWidth = 125 }) {
+  const cards = legends?.length ? legends : [];
+
+  if (!cards.length) {
+    return <LegendMiniCard fallback={fallback} matchupType={matchupType} w={cardWidth} h={cardHeight} />;
+  }
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 3,
+        flexWrap: "wrap",
+        maxWidth,
+        flexShrink: 0,
+      }}
+    >
+      {cards.map((leg) => (
+        <LegendMiniCard key={leg.id} legend={leg} fallback={fallback} matchupType={matchupType} w={cardWidth} h={cardHeight} />
+      ))}
+    </div>
+  );
+}
+
+function LegendDropdown({ value, onChange, placeholder = "Select legend...", multiple = false }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [local, setLocal] = useState(legendsArr);
@@ -566,7 +755,36 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend..." }) {
     ? local.filter((l) => (l.cleanName || l.name).toLowerCase().includes(search.toLowerCase()))
     : local;
 
-  const selected = local.find((l) => l.id === value);
+  const selectedIds = multiple
+    ? Array.isArray(value)
+      ? value.filter(Boolean)
+      : value
+        ? [value]
+        : []
+    : value
+      ? [value]
+      : [];
+
+  const selectedIdSet = new Set(selectedIds);
+  const selected = selectedIds.map((id) => local.find((l) => l.id === id)).filter(Boolean);
+
+  const clearSelection = () => {
+    onChange(multiple ? [] : null);
+    setSearch("");
+    if (!multiple) setOpen(false);
+  };
+
+  const toggleLegend = (id) => {
+    if (!multiple) {
+      onChange(id);
+      setOpen(false);
+      setSearch("");
+      return;
+    }
+
+    if (selectedIdSet.has(id)) onChange(selectedIds.filter((x) => x !== id));
+    else onChange([...selectedIds, id]);
+  };
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
@@ -585,42 +803,43 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend..." }) {
           transition: "border-color 0.15s",
         }}
       >
-        {selected ? (
+        {selected.length > 0 ? (
           <>
-            <div
-              style={{
-                width: 28,
-                height: 39,
-                borderRadius: 3,
-                overflow: "hidden",
-                flexShrink: 0,
-                border: "1px solid rgba(255,120,60,0.35)",
-              }}
-            >
-              {selected.imageUrl ? (
-                <img
-                  src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(selected.imageUrl)}`}
-                  alt={selected.name}
-                  style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
-                />
-              ) : (
+            <div style={{ display: "flex", alignItems: "center", gap: 3, flexShrink: 0 }}>
+              {selected.slice(0, 3).map((leg) => (
                 <div
+                  key={leg.id}
                   style={{
-                    width: "100%",
-                    height: "100%",
+                    width: multiple ? 24 : 28,
+                    height: multiple ? 34 : 39,
+                    borderRadius: 3,
+                    overflow: "hidden",
+                    flexShrink: 0,
+                    border: "1px solid rgba(255,120,60,0.35)",
                     background: "#1a0808",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    fontSize: 10,
-                    color: "#ff6030",
-                    fontWeight: 900,
                   }}
                 >
-                  {selected.name.charAt(0)}
+                  {leg.imageUrl ? (
+                    <img
+                      src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(leg.imageUrl)}`}
+                      alt={leg.name}
+                      style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
+                    />
+                  ) : (
+                    <span style={{ fontSize: 10, color: "#ff6030", fontWeight: 900 }}>{leg.name.charAt(0)}</span>
+                  )}
                 </div>
+              ))}
+              {selected.length > 3 && (
+                <span style={{ color: "#ff9060", fontSize: 10, fontFamily: "'Cinzel',serif", fontWeight: 900 }}>
+                  +{selected.length - 3}
+                </span>
               )}
             </div>
+
             <div style={{ flex: 1, minWidth: 0 }}>
               <div
                 style={{
@@ -633,10 +852,22 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend..." }) {
                   whiteSpace: "nowrap",
                 }}
               >
-                {(selected.cleanName || selected.name).split(",")[0]}
+                {multiple && selected.length > 1 ? `${selected.length} legends selected` : getLegendTitle(selected[0])}
               </div>
-              <div style={{ fontSize: 9, color: "#888", fontFamily: "'Cinzel',serif", marginTop: 1 }}>
-                {selected.domain?.join(" / ") || ""}
+              <div
+                style={{
+                  fontSize: 9,
+                  color: "#888",
+                  fontFamily: "'Cinzel',serif",
+                  marginTop: 1,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {multiple
+                  ? selected.map(getLegendTitle).join(" / ")
+                  : selected[0]?.domain?.join(" / ") || ""}
               </div>
             </div>
           </>
@@ -673,15 +904,16 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend..." }) {
               onClick={(e) => e.stopPropagation()}
               style={{ ...IS, padding: "5px 9px", fontSize: 11 }}
             />
+            {multiple && (
+              <div style={{ fontSize: 8.5, color: "#777", fontFamily: "'Cinzel',serif", marginTop: 6, lineHeight: 1.35 }}>
+                Click multiple legends to add them to this one matchup entry. Click a selected legend again to remove it.
+              </div>
+            )}
           </div>
 
           <div style={{ overflowY: "auto", flex: 1 }}>
             <div
-              onClick={() => {
-                onChange(null);
-                setOpen(false);
-                setSearch("");
-              }}
+              onClick={clearSelection}
               style={{
                 padding: "7px 12px",
                 cursor: "pointer",
@@ -693,7 +925,7 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend..." }) {
                 background: "rgba(255,255,255,0.015)",
               }}
             >
-              — No legend —
+              {multiple ? "— Clear legends —" : "— No legend —"}
             </div>
 
             {filtered.length === 0 && (
@@ -711,15 +943,11 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend..." }) {
             )}
 
             {filtered.map((leg) => {
-              const isSel = selected?.id === leg.id;
+              const isSel = selectedIdSet.has(leg.id);
               return (
                 <div
                   key={leg.id}
-                  onClick={() => {
-                    onChange(leg.id);
-                    setOpen(false);
-                    setSearch("");
-                  }}
+                  onClick={() => toggleLegend(leg.id)}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -785,7 +1013,7 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend..." }) {
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {(leg.cleanName || leg.name).split(",")[0]}
+                      {getLegendTitle(leg)}
                     </div>
                     {leg.name.includes(",") && (
                       <div style={{ fontSize: 8.5, color: "#666", fontFamily: "'Cinzel',serif" }}>
@@ -988,15 +1216,20 @@ const MINIBTN = {
 
 // ── MATCHUP EDITOR ─────────────────────────────────────────────────────────
 function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }) {
+  const initialLegendIds = Array.isArray(initial?.legendIds)
+    ? initial.legendIds
+    : initial?.legendId
+      ? [initial.legendId]
+      : [];
   const [deckName, setDeckName] = useState(initial?.deckName || "");
-  const [legendId, setLegendId] = useState(initial?.legendId || null);
+  const [legendIds, setLegendIds] = useState(initialLegendIds);
   const [type, setType] = useState(initial?.type || "Even Matchup");
   const [notes, setNotes] = useState(initial?.notes || "");
   const [out, setOut] = useState(initial?.out || []);
   const [ins, setIns] = useState(initial?.in || []);
 
   const T = theme || {};
-  const selLeg = legendsArr.find((l) => l.id === legendId);
+  const selectedLegends = legendIds.map((id) => legendsArr.find((l) => l.id === id)).filter(Boolean);
 
   return (
     <div
@@ -1008,7 +1241,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
         marginBottom: 16,
       }}
     >
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 170px", gap: 16, marginBottom: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 210px", gap: 16, marginBottom: 16 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div>
             <label style={LS}>Deck Name</label>
@@ -1020,8 +1253,16 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
             />
           </div>
           <div>
-            <label style={LS}>Opponent Legend</label>
-            <LegendDropdown value={legendId} onChange={setLegendId} placeholder="Select opponent legend..." />
+            <label style={LS}>Opponent Legends — multi-select</label>
+            <LegendDropdown
+              value={legendIds}
+              onChange={setLegendIds}
+              placeholder="Click to select one or more legends..."
+              multiple
+            />
+            <div style={{ fontSize: 8.5, color: "#777", fontFamily: "'Cinzel',serif", marginTop: 4, lineHeight: 1.4 }}>
+              Multi-select: click several legends in the dropdown. Selected legends show ✓. Use Deck Name as the shared group name.
+            </div>
           </div>
           <div>
             <label style={LS}>Matchup Type</label>
@@ -1067,28 +1308,38 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
             padding: 12,
           }}
         >
-          {selLeg ? (
+          {selectedLegends.length > 0 ? (
             <>
-              <FullCard name={selLeg.name} wantedType="Legend" w={110} h={154} />
+              <div style={{ display: "flex", justifyContent: "center", gap: 6, flexWrap: "wrap" }}>
+                {selectedLegends.slice(0, 4).map((leg) => (
+                  <FullCard
+                    key={leg.id}
+                    name={leg.name}
+                    wantedType="Legend"
+                    w={selectedLegends.length === 1 ? 110 : 72}
+                    h={selectedLegends.length === 1 ? 154 : 101}
+                  />
+                ))}
+              </div>
               <div style={{ textAlign: "center" }}>
                 <div style={{ fontSize: 11, color: "#fff", fontFamily: "'Cinzel',serif", fontWeight: 700 }}>
-                  {(selLeg.cleanName || selLeg.name).split(",")[0]}
+                  {selectedLegends.length === 1 ? getLegendTitle(selectedLegends[0]) : `${selectedLegends.length} Legends`}
                 </div>
-                {selLeg.name.includes(",") && (
-                  <div style={{ fontSize: 8.5, color: "#888", fontFamily: "'Cinzel',serif", marginTop: 1 }}>
-                    {selLeg.name.split(",").slice(1).join(",").trim()}
+                <div style={{ fontSize: 8.5, color: "#888", fontFamily: "'Cinzel',serif", marginTop: 1, lineHeight: 1.35 }}>
+                  {selectedLegends.map(getLegendTitle).join(" / ")}
+                </div>
+                {selectedLegends.length > 4 && (
+                  <div style={{ fontSize: 8.5, color: T.accent || "#666", fontFamily: "'Cinzel',serif", marginTop: 2 }}>
+                    +{selectedLegends.length - 4} more
                   </div>
                 )}
-                <div style={{ fontSize: 8.5, color: T.accent || "#666", fontFamily: "'Cinzel',serif", marginTop: 2 }}>
-                  {selLeg.domain?.join(" · ") || ""}
-                </div>
               </div>
             </>
           ) : (
             <div style={{ textAlign: "center", color: "#2a2a2a" }}>
               <div style={{ fontSize: 36, marginBottom: 8 }}>🃏</div>
               <div style={{ fontSize: 10, fontFamily: "'Cinzel',serif", lineHeight: 1.5 }}>
-                Select a legend to preview
+                Select one or more legends to preview
               </div>
             </div>
           )}
@@ -1136,7 +1387,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
           Cancel
         </button>
         <button
-          onClick={() => onSave({ deckName, legendId, type, notes, out, in: ins })}
+          onClick={() => onSave({ deckName, legendId: legendIds[0] || null, legendIds, type, notes, out, in: ins })}
           style={{
             ...BS,
             background: T.gradient || "linear-gradient(135deg,#8b0000,#c0392b)",
@@ -1152,57 +1403,29 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
 
 // ── MATCHUP ROW ────────────────────────────────────────────────────────────
 function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
-  const [fail, setFail] = useState(false);
   const T = theme || {};
-  const leg = legendsArr.find((l) => l.id === m.legendId);
+  const matchupLegends = getMatchupLegends(m);
+  const legendLabel = matchupLegends.map(getLegendTitle).join(" / ");
 
   return (
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "220px 1fr 1fr",
+        gridTemplateColumns: "260px 1fr 1fr",
         borderBottom: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
         background: idx % 2 === 0 ? `${T.glow || "rgba(255,255,255,0.012)"}` : "transparent",
       }}
     >
       <div style={{ padding: "9px 11px", display: "flex", alignItems: "center", gap: 9 }}>
-        <div
-          style={{
-            width: 33,
-            height: 46,
-            borderRadius: 4,
-            overflow: "hidden",
-            flexShrink: 0,
-            border: `1px solid ${MATCHUP_COLOR[m.type]}44`,
-            background: "#1a0808",
-          }}
-        >
-          {leg?.imageUrl && !fail ? (
-            <img
-              src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(leg.imageUrl)}`}
-              alt=""
-              onError={() => setFail(true)}
-              style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
-            />
-          ) : (
-            <div
-              style={{
-                width: "100%",
-                height: "100%",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontSize: 13,
-                color: MATCHUP_COLOR[m.type],
-                fontWeight: 900,
-                fontFamily: "'Cinzel',serif",
-              }}
-            >
-              {(m.deckName || "?").charAt(0)}
-            </div>
-          )}
-        </div>
-        <div style={{ minWidth: 0 }}>
+        <LegendImageStrip
+          legends={matchupLegends}
+          fallback={m.deckName || "?"}
+          matchupType={m.type}
+          cardWidth={27}
+          cardHeight={38}
+          maxWidth={126}
+        />
+        <div style={{ minWidth: 0, flex: 1 }}>
           <div
             style={{
               fontSize: 11.5,
@@ -1216,9 +1439,20 @@ function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
           >
             {m.deckName || "Opponent"}
           </div>
-          {leg && (
-            <div style={{ fontSize: 8.5, color: "#999", fontFamily: "'Cinzel',serif", marginTop: 1 }}>
-              {(leg.cleanName || leg.name).split(",")[0]}
+          {matchupLegends.length > 0 && (
+            <div
+              style={{
+                fontSize: 8.5,
+                color: "#999",
+                fontFamily: "'Cinzel',serif",
+                marginTop: 1,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              title={legendLabel}
+            >
+              {legendLabel}
             </div>
           )}
           <div style={{ fontSize: 9, color: MATCHUP_COLOR[m.type], marginTop: 1 }}>{m.type}</div>
@@ -1281,59 +1515,31 @@ function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
 
 // ── GUIDE PREVIEW ──────────────────────────────────────────────────────────
 function PreviewMatchupRow({ m, idx, theme }) {
-  const [fail, setFail] = useState(false);
   const T = theme || {};
-  const leg = legendsArr.find((l) => l.id === m.legendId);
+  const matchupLegends = getMatchupLegends(m);
+  const legendLabel = matchupLegends.map(getLegendTitle).join(" / ");
   const rowBg = idx % 2 === 0 ? `rgba(255,255,255,0.012)` : "transparent";
 
   return (
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "210px 1fr 1fr",
+        gridTemplateColumns: "250px 1fr 1fr",
         borderBottom: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
         background: rowBg,
-        minHeight: 60,
+        minHeight: 64,
       }}
     >
-      <div style={{ padding: "8px 11px", display: "flex", alignItems: "center", gap: 9 }}>
-        <div
-          style={{
-            width: 34,
-            height: 48,
-            borderRadius: 4,
-            overflow: "hidden",
-            flexShrink: 0,
-            border: `1px solid ${MATCHUP_COLOR[m.type]}44`,
-            background: "#1a0808",
-          }}
-        >
-          {leg?.imageUrl && !fail ? (
-            <img
-              src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(leg.imageUrl)}`}
-              alt=""
-              onError={() => setFail(true)}
-              style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
-            />
-          ) : (
-            <div
-              style={{
-                width: "100%",
-                height: "100%",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontSize: 14,
-                color: MATCHUP_COLOR[m.type],
-                fontWeight: 900,
-                fontFamily: "'Cinzel',serif",
-              }}
-            >
-              {(m.deckName || "?").charAt(0)}
-            </div>
-          )}
-        </div>
-        <div style={{ minWidth: 0 }}>
+      <div style={{ padding: "8px 11px", display: "flex", alignItems: "center", gap: 8 }}>
+        <LegendImageStrip
+          legends={matchupLegends}
+          fallback={m.deckName || "?"}
+          matchupType={m.type}
+          cardWidth={25}
+          cardHeight={35}
+          maxWidth={116}
+        />
+        <div style={{ minWidth: 0, flex: 1 }}>
           <div
             style={{
               fontSize: 11,
@@ -1347,9 +1553,20 @@ function PreviewMatchupRow({ m, idx, theme }) {
           >
             {m.deckName || "Opponent"}
           </div>
-          {leg && (
-            <div style={{ fontSize: 8, color: "#aaa", fontFamily: "'Cinzel',serif", marginTop: 1 }}>
-              {(leg.cleanName || leg.name).split(",")[0]}
+          {matchupLegends.length > 0 && (
+            <div
+              style={{
+                fontSize: 8,
+                color: "#aaa",
+                fontFamily: "'Cinzel',serif",
+                marginTop: 1,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              title={legendLabel}
+            >
+              {legendLabel}
             </div>
           )}
           <div style={{ fontSize: 9, color: MATCHUP_COLOR[m.type], marginTop: 1 }}>{m.type}</div>
@@ -1382,6 +1599,145 @@ function PreviewMatchupRow({ m, idx, theme }) {
         ))}
       </div>
     </div>
+  );
+}
+
+
+
+function PrintCardBadge({ card, isOut = false }) {
+  if (!card?.name || !card?.count) return null;
+
+  return (
+    <div className={`print-badge ${isOut ? "is-out" : "is-in"}`}>
+      <Thumb
+        name={card.name}
+        w={18}
+        h={25}
+        radius={3}
+        border="1px solid rgba(0,0,0,0.12)"
+      />
+      <div className="print-badge-copy">
+        <span className="print-badge-count">{card.count}×</span>
+        <span className="print-badge-name">{card.name}</span>
+      </div>
+    </div>
+  );
+}
+
+function PrintCardGroup({ title, cards, isOut = false }) {
+  const list = Array.isArray(cards) ? cards.filter((c) => c?.name && c?.count) : [];
+
+  return (
+    <div className={`print-card-group ${isOut ? "is-out" : "is-in"}`}>
+      <div className="print-card-group-title">{title}</div>
+
+      {list.length ? (
+        <div className="print-card-list">
+          {list.map((card, i) => (
+            <PrintCardBadge key={`${card.name}-${i}`} card={card} isOut={isOut} />
+          ))}
+        </div>
+      ) : (
+        <div className="print-card-list-empty">— No changes —</div>
+      )}
+    </div>
+  );
+}
+
+function PrintMatchupCard({ matchup, idx }) {
+  const legends = getMatchupLegends(matchup);
+  const legendLabel = legends.map(getLegendTitle).join(" / ");
+  const opponent = matchup.deckName || legendLabel || `Matchup ${idx + 1}`;
+  const secondary = matchup.deckName && legendLabel ? legendLabel : "";
+  const tone = MATCHUP_COLOR[matchup.type] || "#999";
+
+  return (
+    <article className="print-matchup-card" style={{ borderLeft: `4px solid ${tone}` }}>
+      <div className="print-matchup-head">
+        <div className="print-matchup-identity">
+          {legends.length > 0 ? (
+            <div className="print-legend-strip">
+              <LegendImageStrip
+                legends={legends}
+                fallback={opponent}
+                matchupType={matchup.type}
+                cardWidth={18}
+                cardHeight={25}
+                maxWidth={120}
+              />
+            </div>
+          ) : (
+            <div className="print-legend-fallback">⚔</div>
+          )}
+
+          <div className="print-matchup-copy">
+            <div className="print-opponent">{opponent}</div>
+            {secondary && <div className="print-legends">{secondary}</div>}
+          </div>
+        </div>
+
+        <div
+          className="print-type-pill"
+          style={{
+            color: "#222",
+            border: `1px solid ${tone}88`,
+            background: `${tone}22`,
+          }}
+        >
+          {matchup.type || "Even Matchup"}
+        </div>
+      </div>
+
+      <div className="print-swap-grid">
+        <PrintCardGroup title="Take OUT" cards={matchup.out} isOut />
+        <PrintCardGroup title="Bring IN" cards={matchup.in} />
+      </div>
+
+      {matchup.notes && (
+        <div className="print-notes-block">
+          <span className="print-notes-label">Notes</span>
+          <div className="print-notes">{matchup.notes}</div>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function PrintSideboardGuide({ deckName, author, matchups, parsed }) {
+  const legendName = parsed?.legend?.[0]?.name || "";
+  const championName = parsed?.champion?.[0]?.name || "";
+
+  return (
+    <section className="print-sheet">
+      <header className="print-header">
+        <div className="print-hero">
+          <div className="print-kicker">Riftbound Sideboard Guide</div>
+          <h1>{deckName || "Sideboard Guide"}</h1>
+
+          <div className="print-meta">
+            {legendName && <span><strong>Legend:</strong> {legendName}</span>}
+            {championName && <span><strong>Champion:</strong> {championName}</span>}
+            {author && <span><strong>By:</strong> {author}</span>}
+            <span><strong>Matchups:</strong> {matchups?.length || 0}</span>
+          </div>
+        </div>
+      </header>
+
+      {matchups?.length ? (
+        <div className="print-matchup-list">
+          {matchups.map((m, i) => (
+            <PrintMatchupCard key={i} matchup={m} idx={i} />
+          ))}
+        </div>
+      ) : (
+        <div className="print-no-matchups">No sideboard matchups added.</div>
+      )}
+
+      <footer className="print-footer">
+        <span>Prepared sideboard plan</span>
+        <span>{deckName || "Deck"}</span>
+      </footer>
+    </section>
   );
 }
 
@@ -1511,7 +1867,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "210px 1fr 1fr",
+                gridTemplateColumns: "250px 1fr 1fr",
                 borderBottom: `1px solid ${T.borderBright || "rgba(255,80,30,0.18)"}`,
                 background: T.glow,
               }}
@@ -1859,17 +2215,98 @@ Sideboard:
 1 Zhonya's Hourglass
 1 Charm`;
 
+
+
+const GUIDE_STATE_KEY = "riftbound-guide-builder-state-v1";
+
+function sanitizeGuideState(value) {
+  if (!value || typeof value !== "object") return null;
+
+  return {
+    version: 1,
+    deckName: typeof value.deckName === "string" ? value.deckName : "Kuvi's Irelia",
+    author: typeof value.author === "string" ? value.author : "Kuvi",
+    deckText: typeof value.deckText === "string" ? value.deckText : SAMPLE,
+    matchups: Array.isArray(value.matchups) ? value.matchups : [],
+    tab: value.tab === "preview" ? "preview" : "build",
+    panel: value.panel === "matchups" ? "matchups" : "deck",
+    savedAt: typeof value.savedAt === "string" ? value.savedAt : null,
+  };
+}
+
+function loadGuideState() {
+  if (typeof window === "undefined") return null;
+
+  try {
+    const raw = window.localStorage.getItem(GUIDE_STATE_KEY);
+    if (!raw) return null;
+    return sanitizeGuideState(JSON.parse(raw));
+  } catch (err) {
+    console.warn("Could not load saved guide state:", err);
+    return null;
+  }
+}
+
+function downloadTextFile(filename, text, type = "application/json") {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.download = filename;
+  link.href = url;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+async function waitForPreviewAssets(root) {
+  if (document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch (_) {}
+  }
+
+  const imgs = Array.from(root.querySelectorAll("img"));
+
+  await Promise.all(
+    imgs.map(
+      (img) =>
+        new Promise((resolve) => {
+          let done = false;
+          const finish = async () => {
+            if (done) return;
+            done = true;
+            try {
+              if (img.decode) await img.decode();
+            } catch (_) {}
+            resolve();
+          };
+
+          if (img.complete) finish();
+          else {
+            img.addEventListener("load", finish, { once: true });
+            img.addEventListener("error", finish, { once: true });
+          }
+        })
+    )
+  );
+
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
 // ── MAIN APP ───────────────────────────────────────────────────────────────
 export default function App() {
   const { ready, error, cardCount, legendCount } = useCardStore();
-  const [tab, setTab] = useState("build");
-  const [deckName, setDeckName] = useState("Kuvi's Irelia");
-  const [author, setAuthor] = useState("Kuvi");
-  const [deckText, setDeckText] = useState(SAMPLE);
-  const [matchups, setMatchups] = useState([]);
+  const initialState = useMemo(() => loadGuideState(), []);
+  const [tab, setTab] = useState(initialState?.tab || "build");
+  const [deckName, setDeckName] = useState(initialState?.deckName || "Kuvi's Irelia");
+  const [author, setAuthor] = useState(initialState?.author || "Kuvi");
+  const [deckText, setDeckText] = useState(initialState?.deckText || SAMPLE);
+  const [matchups, setMatchups] = useState(initialState?.matchups || []);
   const [editing, setEditing] = useState(null);
-  const [panel, setPanel] = useState("deck");
+  const [panel, setPanel] = useState(initialState?.panel || "deck");
+  const [saveStatus, setSaveStatus] = useState(initialState?.savedAt ? "Loaded saved guide" : "");
+  const [savingPng, setSavingPng] = useState(false);
   const previewRef = useRef(null);
+  const importRef = useRef(null);
 
   const parsed = useMemo(() => parseDecklist(deckText), [deckText]);
   const theme = useMemo(() => deriveTheme(parsed.runes), [parsed.runes]);
@@ -1882,14 +2319,84 @@ export default function App() {
     setEditing(null);
   };
 
-  const savePreviewAsPng = async () => {
-    if (!previewRef.current) return;
+  const currentGuideState = useMemo(
+    () => ({
+      version: 1,
+      deckName,
+      author,
+      deckText,
+      matchups,
+      tab,
+      panel,
+      savedAt: new Date().toISOString(),
+    }),
+    [deckName, author, deckText, matchups, tab, panel]
+  );
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      window.localStorage.setItem(GUIDE_STATE_KEY, JSON.stringify(currentGuideState));
+      setSaveStatus("Autosaved");
+    }, 250);
+
+    return () => window.clearTimeout(id);
+  }, [currentGuideState]);
+
+  const saveStateNow = () => {
+    window.localStorage.setItem(GUIDE_STATE_KEY, JSON.stringify(currentGuideState));
+    setSaveStatus("Saved locally");
+  };
+
+  const exportState = () => {
+    const filename = `${(deckName || "riftbound-guide").replace(/[^a-z0-9-_]/gi, "_").toLowerCase()}-state.json`;
+    downloadTextFile(filename, JSON.stringify(currentGuideState, null, 2));
+    setSaveStatus("Exported JSON");
+  };
+
+  const importState = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
 
     try {
-      const dataUrl = await toPng(previewRef.current, {
+      const imported = sanitizeGuideState(JSON.parse(await file.text()));
+      if (!imported) throw new Error("Invalid guide state file");
+
+      setDeckName(imported.deckName);
+      setAuthor(imported.author);
+      setDeckText(imported.deckText);
+      setMatchups(imported.matchups);
+      setTab(imported.tab);
+      setPanel(imported.panel);
+      setEditing(null);
+      setSaveStatus("Imported JSON");
+    } catch (err) {
+      console.error("Failed to import guide state:", err);
+      alert("Could not import this guide state file.");
+    }
+  };
+
+  const clearSavedState = () => {
+    if (!window.confirm("Clear the saved guide in this browser?")) return;
+    window.localStorage.removeItem(GUIDE_STATE_KEY);
+    setSaveStatus("Saved state cleared");
+  };
+
+  const savePreviewAsPng = async () => {
+    const node = previewRef.current;
+    if (!node || savingPng) return;
+
+    setSavingPng(true);
+
+    try {
+      await waitForPreviewAssets(node);
+
+      const dataUrl = await toPng(node, {
         cacheBust: true,
+        includeQueryParams: true,
         pixelRatio: 2,
         backgroundColor: "#0a0a0a",
+        imagePlaceholder: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
       });
 
       const link = document.createElement("a");
@@ -1899,6 +2406,8 @@ export default function App() {
     } catch (err) {
       console.error("Failed to save PNG:", err);
       alert("Could not save PNG.");
+    } finally {
+      setSavingPng(false);
     }
   };
 
@@ -1907,7 +2416,7 @@ export default function App() {
   const statusText = error ? "⚠ run: node server.js" : !ready ? "⏳ Loading cards..." : `✓ ${cardCount} keys · ${legendCount} legends`;
 
   return (
-    <div style={{ minHeight:"100vh",  position: "relative", overflow: "hidden", background: theme.backgroundGradient || theme.bg, color:"#fff", fontFamily:"'Cinzel',serif" }}>
+    <div className="app-shell" style={{ minHeight:"100vh",  position: "relative", overflow: "hidden", background: theme.backgroundGradient || theme.bg, color:"#fff", fontFamily:"'Cinzel',serif" }}>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700;900&family=Crimson+Text:ital,wght@0,400;0,600;1,400&display=swap');
         *{box-sizing:border-box}
@@ -1918,7 +2427,321 @@ export default function App() {
         ::-webkit-scrollbar-track{background:${theme.bg}}
         ::-webkit-scrollbar-thumb{background:${theme.scrollThumb};border-radius:3px}
         @keyframes spin{to{transform:rotate(360deg)}}
+
+        /* Dedicated PDF / print layout */
+        .print-sheet{display:none}
+
+        @page{
+          size:A4 portrait;
+          margin:6mm;
+        }
+
+        @media print{
+          html,body,#root{
+            margin:0!important;
+            padding:0!important;
+            background:#fff!important;
+          }
+
+          body{
+            -webkit-print-color-adjust:exact;
+            print-color-adjust:exact;
+          }
+
+          .app-shell{
+            min-height:0!important;
+            height:auto!important;
+            overflow:visible!important;
+            background:#fff!important;
+            color:#111!important;
+          }
+
+          .app-shell > :not(.print-sheet){
+            display:none!important;
+          }
+
+          .print-sheet{
+            display:block!important;
+            width:100%!important;
+            max-width:198mm!important;
+            margin:0 auto!important;
+            padding:0!important;
+            color:#111!important;
+            background:#fff!important;
+            font-family:Arial,Helvetica,sans-serif!important;
+          }
+
+          .print-header{
+            margin:0 0 2.6mm;
+          }
+
+          .print-hero{
+            border:1px solid #d8d8d8;
+            border-radius:3mm;
+            background:linear-gradient(180deg,#fbfbfb,#f4f4f4);
+            padding:2.8mm 3.2mm 2.4mm;
+          }
+
+          .print-kicker{
+            font-size:7pt;
+            font-weight:700;
+            text-transform:uppercase;
+            letter-spacing:1pt;
+            color:#666;
+            margin-bottom:0.8mm;
+          }
+
+          .print-header h1{
+            margin:0;
+            color:#111;
+            font-size:16pt;
+            line-height:1.02;
+            letter-spacing:-0.2pt;
+          }
+
+          .print-meta{
+            display:flex;
+            flex-wrap:wrap;
+            gap:0.9mm 3mm;
+            margin-top:1.5mm;
+            font-size:7.1pt;
+            line-height:1.25;
+            color:#444;
+          }
+
+          .print-matchup-list{
+            display:grid;
+            grid-template-columns:1fr 1fr;
+            gap:2.1mm;
+            align-items:start;
+          }
+
+          .print-matchup-card{
+            break-inside:avoid;
+            page-break-inside:avoid;
+            border:1px solid #dddddd;
+            border-radius:3mm;
+            padding:2.1mm;
+            background:#fff;
+            box-shadow:none;
+          }
+
+          .print-matchup-head{
+            display:flex;
+            align-items:flex-start;
+            justify-content:space-between;
+            gap:2mm;
+            margin-bottom:1.6mm;
+          }
+
+          .print-matchup-identity{
+            display:flex;
+            align-items:flex-start;
+            gap:1.6mm;
+            min-width:0;
+            flex:1;
+          }
+
+          .print-legend-strip{
+            flex-shrink:0;
+            padding-top:0.2mm;
+            max-width:70px;
+          }
+
+          .print-legend-fallback{
+            width:18px;
+            min-width:18px;
+            height:25px;
+            border-radius:3px;
+            border:1px solid #cfcfcf;
+            background:#f5f5f5;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            color:#666;
+            font-size:9pt;
+            flex-shrink:0;
+          }
+
+          .print-matchup-copy{
+            min-width:0;
+            flex:1;
+          }
+
+          .print-opponent{
+            font-size:8.5pt;
+            font-weight:700;
+            color:#111;
+            line-height:1.12;
+            margin-bottom:0.35mm;
+          }
+
+          .print-legends{
+            font-size:6.5pt;
+            line-height:1.15;
+            color:#666;
+          }
+
+          .print-type-pill{
+            white-space:nowrap;
+            border-radius:999px;
+            padding:0.8mm 1.7mm;
+            font-size:6.3pt;
+            font-weight:700;
+            text-transform:uppercase;
+            letter-spacing:0.25pt;
+            line-height:1;
+            flex-shrink:0;
+          }
+
+          .print-swap-grid{
+            display:grid;
+            grid-template-columns:1fr 1fr;
+            gap:1.8mm;
+          }
+
+          .print-card-group{
+            border:1px solid #e5e5e5;
+            border-radius:2.3mm;
+            overflow:hidden;
+            background:#fbfbfb;
+            min-height:0;
+          }
+
+          .print-card-group.is-out{
+            border-color:#e6c9c9;
+          }
+
+          .print-card-group.is-in{
+            border-color:#cfe1cf;
+          }
+
+          .print-card-group-title{
+            padding:1mm 1.4mm;
+            font-size:6.6pt;
+            font-weight:700;
+            text-transform:uppercase;
+            letter-spacing:0.42pt;
+            color:#222;
+            border-bottom:1px solid #e5e5e5;
+          }
+
+          .print-card-group.is-out .print-card-group-title{
+            background:#f8ecec;
+            border-bottom-color:#e6c9c9;
+          }
+
+          .print-card-group.is-in .print-card-group-title{
+            background:#edf7ed;
+            border-bottom-color:#cfe1cf;
+          }
+
+          .print-card-list{
+            display:flex;
+            flex-wrap:wrap;
+            gap:0.8mm;
+            padding:1.2mm;
+            align-items:flex-start;
+          }
+
+          .print-card-list-empty{
+            padding:2mm 1.4mm;
+            color:#888;
+            font-size:6.8pt;
+            text-align:center;
+          }
+
+          .print-badge{
+            display:flex;
+            align-items:center;
+            gap:1mm;
+            border-radius:2mm;
+            padding:0.7mm;
+            width:100%;
+            min-width:0;
+          }
+
+          .print-badge.is-out{
+            background:#fff5f5;
+          }
+
+          .print-badge.is-in{
+            background:#f4fbf4;
+          }
+
+          .print-badge-copy{
+            display:flex;
+            flex-direction:column;
+            min-width:0;
+            gap:0.15mm;
+            line-height:1.05;
+            flex:1;
+          }
+
+          .print-badge-count{
+            font-size:6.2pt;
+            font-weight:700;
+            color:#444;
+          }
+
+          .print-badge-name{
+            font-size:6.9pt;
+            color:#111;
+            overflow-wrap:anywhere;
+          }
+
+          .print-notes-block{
+            margin-top:1.4mm;
+            padding-top:1.2mm;
+            border-top:1px dashed #cfcfcf;
+          }
+
+          .print-notes-label{
+            display:block;
+            margin-bottom:0.45mm;
+            font-size:6pt;
+            font-weight:700;
+            text-transform:uppercase;
+            letter-spacing:0.42pt;
+            color:#777;
+          }
+
+          .print-notes{
+            color:#555;
+            font-size:6.5pt;
+            line-height:1.22;
+            font-style:italic;
+          }
+
+          .print-no-matchups{
+            border:1px solid #ccc;
+            border-radius:3mm;
+            padding:8mm;
+            text-align:center;
+            color:#777;
+            font-size:8pt;
+            background:#fafafa;
+          }
+
+          .print-footer{
+            display:flex;
+            justify-content:space-between;
+            gap:5mm;
+            margin-top:2.4mm;
+            padding-top:1.8mm;
+            border-top:1px solid #d5d5d5;
+            color:#777;
+            font-size:6.1pt;
+          }
+        }
       `}</style>
+
+      <PrintSideboardGuide
+        deckName={deckName}
+        author={author}
+        matchups={matchups}
+        parsed={parsed}
+      />
 
       {bgLegend?.imageUrl && (
         <img
@@ -1993,6 +2816,40 @@ export default function App() {
           >
             {statusText}
           </span>
+
+          <input ref={importRef} type="file" accept="application/json" onChange={importState} style={{ display: "none" }} />
+
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <button
+              onClick={saveStateNow}
+              title="Save this deck and sideboard plan in this browser"
+              style={{ ...BS, fontSize: 9, padding: "5px 9px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}
+            >
+              Save State
+            </button>
+            <button
+              onClick={exportState}
+              title="Download a JSON backup of this guide"
+              style={{ ...BS, fontSize: 9, padding: "5px 9px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}
+            >
+              Export
+            </button>
+            <button
+              onClick={() => importRef.current?.click()}
+              title="Import a previously exported guide JSON"
+              style={{ ...BS, fontSize: 9, padding: "5px 9px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}
+            >
+              Import
+            </button>
+            <button
+              onClick={clearSavedState}
+              title="Clear only the saved local browser state"
+              style={{ ...BS, fontSize: 9, padding: "5px 9px", background: "rgba(231,76,60,0.12)", border: "1px solid rgba(231,76,60,0.24)", color: "#ffaaaa" }}
+            >
+              Clear
+            </button>
+            {saveStatus && <span style={{ fontSize: 8.5, color: theme.accent, opacity: 0.7 }}>{saveStatus}</span>}
+          </div>
 
           <div style={{ display: "flex", gap: 6 }}>
             {["build", "preview"].map((t) => (
@@ -2160,7 +3017,7 @@ export default function App() {
                       <div
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "220px 1fr 1fr",
+                          gridTemplateColumns: "260px 1fr 1fr",
                           borderBottom: `1px solid ${theme.borderBright}`,
                           background: `${theme.glow}`,
                         }}
@@ -2201,29 +3058,35 @@ export default function App() {
         {tab === "preview" && (
           <div>
             <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
-              <div
+              <button
+                onClick={() => window.print()}
                 style={{
-                  padding: "7px 13px",
-                  background: theme.glow,
-                  border: `1px solid ${theme.border}`,
-                  borderRadius: 7,
-                  fontSize: 10,
-                  color: theme.accent,
-                  display: "inline-block",
+                  ...BS,
+                  background: "rgba(255,255,255,0.06)",
+                  border: `1px solid ${theme.borderBright}`,
+                  color: "#fff",
                 }}
+                title="Print a clean A4 sideboard-only guide or save it as PDF"
               >
-                <strong style={{ color: "#fff" }}>Ctrl + P to Save as PDF</strong>
-              </div>
+                Print / Save PDF
+              </button>
+
+              <span style={{ fontSize: 9, color: "#777", fontFamily: "'Cinzel',serif" }}>
+                A4 · sideboard guide only
+              </span>
 
               <button
                 onClick={savePreviewAsPng}
+                disabled={savingPng}
                 style={{
                   ...BS,
                   background: theme.gradient,
                   border: `1px solid ${theme.borderBright}`,
+                  opacity: savingPng ? 0.65 : 1,
+                  cursor: savingPng ? "wait" : "pointer",
                 }}
               >
-                Save as PNG
+                {savingPng ? "Rendering PNG..." : "Save as PNG"}
               </button>
             </div>
 
