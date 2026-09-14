@@ -159,6 +159,95 @@ let cardMap = null; // Map<lookupKey, card[]>
 let legendsArr = [];
 let loadPromise = null;
 
+// Riot's card feed sometimes exposes a Legend only by its title
+// ("Heart of the Tempest") instead of its character ("Kennen").
+// These fallbacks cover the common card pool immediately; Data Dragon below
+// fills the same map for every League champion at startup.
+const LEGEND_CHARACTER_FALLBACKS = {
+  darkchild: "Annie",
+  mightofdemacia: "Garen",
+  ladyofluminosity: "Lux",
+  wujubladesman: "Master Yi",
+  heraldofarcane: "Viktor",
+  loosecannon: "Jinx",
+  blindmonk: "Lee Sin",
+  ninetailedfox: "Ahri",
+  handofnoxus: "Darius",
+  daughterofthevoid: "Kai'Sa",
+  radiantdawn: "Leona",
+  bountyhunter: "Miss Fortune",
+  boss: "Sett",
+  swiftscout: "Teemo",
+  relentlessstorm: "Volibear",
+  unforgiven: "Yasuo",
+  weaponofthefaithful: "Aphelios",
+  emperorofthesands: "Azir",
+  grandduelist: "Fiora",
+  bladedancer: "Irelia",
+  purifier: "Lucian",
+  mechanizedmenace: "Rumble",
+  halfdragon: "Shyvana",
+  yordlegunner: "Tristana",
+  cardmaster: "Twisted Fate",
+  arrowofretribution: "Varus",
+  rogueassassin: "Akali",
+  witchbetweenworlds: "Aurora",
+  gloriousexecutioner: "Draven",
+  prodigalexplorer: "Ezreal",
+  heartofthetempest: "Kennen",
+  voidreaver: "Kha'Zix",
+  voidburrower: "Rek'Sai",
+  pridestalker: "Rengar",
+  gloomist: "Vex",
+  matriarchofwar: "Ambessa",
+  scornofthemoon: "Diana",
+  soulsreflection: "Mel",
+  curatorofthesands: "Nasus",
+  eyeoftwilight: "Shen",
+  firebelowthemountain: "Ornn",
+};
+
+const legendCharacterByTitle = new Map(Object.entries(LEGEND_CHARACTER_FALLBACKS));
+
+const STARTER_LEGENDS_BY_CODE = {
+  "OGS-017": { character: "Annie", title: "Dark Child" },
+  "OGS-019": { character: "Master Yi", title: "Wuju Bladesman" },
+  "OGS-021": { character: "Lux", title: "Lady of Luminosity" },
+  "OGS-023": { character: "Garen", title: "Might of Demacia" },
+};
+
+function normalizeLegendLookupKey(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .replace(/^the/, "");
+}
+
+async function loadLegendCharacterNames() {
+  try {
+    const versionsResponse = await fetch("https://ddragon.leagueoflegends.com/api/versions.json");
+    if (!versionsResponse.ok) throw new Error(`versions ${versionsResponse.status}`);
+
+    const versions = await versionsResponse.json();
+    const version = versions?.[0];
+    if (!version) throw new Error("No Data Dragon version returned");
+
+    const championsResponse = await fetch(
+      `https://ddragon.leagueoflegends.com/cdn/${version}/data/en_US/champion.json`
+    );
+    if (!championsResponse.ok) throw new Error(`champions ${championsResponse.status}`);
+
+    const payload = await championsResponse.json();
+    for (const champion of Object.values(payload?.data || {})) {
+      const key = normalizeLegendLookupKey(champion.title);
+      if (key && champion.name) legendCharacterByTitle.set(key, champion.name);
+    }
+  } catch (err) {
+    console.warn("[legends] Could not refresh champion names; using built-in names:", err);
+  }
+}
+
 function addCardKey(map, key, card) {
   if (!key) return;
   const k = key.toLowerCase().trim();
@@ -173,9 +262,11 @@ async function loadCards() {
   if (cardMap) return;
   if (loadPromise) return loadPromise;
 
-  loadPromise = fetch(`${PROXY_BASE}/api/cards`)
-    .then((r) => r.json())
-    .then(({ cards = [] }) => {
+  loadPromise = Promise.all([
+    fetch(`${PROXY_BASE}/api/cards`).then((r) => r.json()),
+    loadLegendCharacterNames(),
+  ])
+    .then(([{ cards = [] }]) => {
       cardMap = new Map();
 
       for (const c of cards) {
@@ -195,7 +286,7 @@ async function loadCards() {
 
       legendsArr = cards
         .filter((c) => c.type === "Legend")
-        .sort((a, b) => (a.cleanName || a.name).localeCompare(b.cleanName || b.name));
+        .sort((a, b) => getLegendFullName(a).localeCompare(getLegendFullName(b)));
 
       console.log(`[cards] ${cards.length} total, ${legendsArr.length} legends`);
     })
@@ -223,35 +314,45 @@ function lookupCard(name, wantedType = null) {
   const compact = raw.replace(/[^a-z0-9]/gi, "");
   const compactFirst = first.replace(/[^a-z0-9]/gi, "");
 
-  // Legends are special in Riot's card data.
-  //
-  // A decklist/display name may be:
-  //   "Kennen, Heart of the Tempest"
-  //
-  // while the Legend card object itself is stored as:
-  //   name: "Heart of the Tempest"
-  //   type: "Legend"
-  //
-  // Therefore, for Legend slots we must match the SUBTITLE (everything
-  // after the first comma), not the champion/character name before it.
+  // Match the full Legend name first. The current card snapshot stores
+  // names such as "Kennen, Heart of the Tempest" in full. Older sources
+  // sometimes exposed only the subtitle, so keep that as a fallback.
   if (wantedType === "Legend") {
-    const legendName = raw.includes(",")
+    const subtitle = raw.includes(",")
       ? raw.split(",").slice(1).join(",").trim()
       : raw;
+    const compactSubtitle = subtitle.replace(/[^a-z0-9]/gi, "");
 
-    const compactLegendName = legendName.replace(/[^a-z0-9]/gi, "");
-
-    const legendCandidates = legendsArr.filter((c) => {
-      const names = [c.name, c.cleanName]
+    const exactLegendCandidates = legendsArr.filter((card) =>
+      [card.name, card.cleanName]
         .filter(Boolean)
-        .map((v) => normalizeName(v));
+        .map((value) => normalizeName(value))
+        .some(
+          (value) =>
+            value === raw ||
+            value.replace(/[^a-z0-9]/gi, "") === compact
+        )
+    );
 
-      return names.some(
-        (v) =>
-          v === legendName ||
-          v.replace(/[^a-z0-9]/gi, "") === compactLegendName
-      );
-    });
+    const subtitleLegendCandidates = legendsArr.filter((card) =>
+      [card.name, card.cleanName]
+        .filter(Boolean)
+        .map((value) => normalizeName(value))
+        .some((value) => {
+          const cardSubtitle = value.includes(",")
+            ? value.split(",").slice(1).join(",").trim()
+            : value;
+
+          return (
+            cardSubtitle === subtitle ||
+            cardSubtitle.replace(/[^a-z0-9]/gi, "") === compactSubtitle
+          );
+        })
+    );
+
+    const legendCandidates = exactLegendCandidates.length
+      ? exactLegendCandidates
+      : subtitleLegendCandidates;
 
     if (legendCandidates.length) {
       // Prefer a normal/base printing when the API exposes variant flags.
@@ -264,8 +365,8 @@ function lookupCard(name, wantedType = null) {
       );
     }
 
-    // IMPORTANT: never fall through to the generic "Kennen" lookup for a
-    // Legend slot, because that can resolve to Kennen's Champion/Unit card.
+    // Never fall through to the generic lookup for a Legend slot, because
+    // that could resolve to the character's Champion or Unit card.
     return null;
   }
 
@@ -542,15 +643,16 @@ function Badge({ name, count, isOut }) {
       style={{
         display: "inline-flex",
         alignItems: "center",
-        gap: 4,
+        gap: 6,
         background: isOut ? "rgba(220,60,60,0.14)" : "rgba(60,200,120,0.14)",
         border: `1px solid ${isOut ? "#c0392b40" : "#27ae6040"}`,
-        borderRadius: 5,
-        padding: "2px 7px 2px 3px",
+        borderRadius: 7,
+        padding: "3px 9px 3px 4px",
         color: isOut ? "#ff8888" : "#7affa8",
-        fontSize: 10.5,
+        fontSize: 11,
         fontFamily: "'Cinzel',serif",
         whiteSpace: "nowrap",
+        boxShadow: "inset 0 1px 0 rgba(255,255,255,0.035)",
       }}
     >
       {card?.imageUrl && !fail ? (
@@ -558,19 +660,19 @@ function Badge({ name, count, isOut }) {
           src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(card.imageUrl)}`}
           alt={name}
           onError={() => setFail(true)}
-          style={{ width: 16, height: 22, objectFit: "cover", objectPosition: "top", borderRadius: 2, flexShrink: 0 }}
+          style={{ width: 22, height: 31, objectFit: "cover", objectPosition: "top", borderRadius: 3, flexShrink: 0 }}
         />
       ) : (
         <span
           style={{
-            width: 16,
-            height: 16,
-            borderRadius: 2,
+            width: 22,
+            height: 22,
+            borderRadius: 3,
             background: "rgba(255,80,30,0.1)",
             display: "inline-flex",
             alignItems: "center",
             justifyContent: "center",
-            fontSize: 7,
+            fontSize: 9,
             color: "#ff8060",
             fontWeight: 900,
           }}
@@ -578,7 +680,7 @@ function Badge({ name, count, isOut }) {
           {(name || "?").charAt(0)}
         </span>
       )}
-      <span style={{ fontWeight: 700, fontSize: 9.5 }}>{count}×</span>
+      <span style={{ fontWeight: 900, fontSize: 10.5 }}>{count}×</span>
       {(name || "").split(",")[0]}
     </span>
   );
@@ -627,8 +729,47 @@ function RuneRow({ name, count }) {
 }
 
 // ── LEGEND DROPDOWN ────────────────────────────────────────────────────────
+function getLegendParts(legend) {
+  const rawName = String(legend?.cleanName || legend?.name || "").trim();
+  const cardIdentity = [legend?.publicCode, legend?.code, legend?.id]
+    .filter(Boolean)
+    .join(" ")
+    .toUpperCase();
+  const starterIdentity = Object.entries(STARTER_LEGENDS_BY_CODE).find(([code]) =>
+    cardIdentity.includes(code)
+  )?.[1];
+
+  if (starterIdentity && (!rawName || normalizeLegendLookupKey(rawName) === "starter")) {
+    return starterIdentity;
+  }
+
+  const commaIndex = rawName.indexOf(",");
+
+  if (commaIndex >= 0) {
+    return {
+      character: rawName.slice(0, commaIndex).trim(),
+      title: rawName.slice(commaIndex + 1).trim(),
+    };
+  }
+
+  return {
+    character: legendCharacterByTitle.get(normalizeLegendLookupKey(rawName)) || "",
+    title: rawName,
+  };
+}
+
 function getLegendTitle(legend) {
-  return (legend?.cleanName || legend?.name || "").split(",")[0];
+  const { character, title } = getLegendParts(legend);
+  return character || title;
+}
+
+function getLegendSubtitle(legend) {
+  return getLegendParts(legend).title;
+}
+
+function getLegendFullName(legend) {
+  const { character, title } = getLegendParts(legend);
+  return character && title ? `${character}, ${title}` : character || title;
 }
 
 function getMatchupLegendIds(matchup) {
@@ -641,15 +782,110 @@ function getMatchupLegendIds(matchup) {
   return [...new Set(ids.filter(Boolean))];
 }
 
-function getMatchupLegends(matchup) {
-  return getMatchupLegendIds(matchup)
-    .map((id) => legendsArr.find((l) => l.id === id))
-    .filter(Boolean);
+function normalizeLegendName(name) {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function findLegendFromMatchupName(deckName) {
+  const wanted = normalizeLegendName(deckName);
+
+  if (!wanted || ["opponent", "unknown", "matchup", "mirror"].includes(wanted)) {
+    return null;
+  }
+
+  const scored = legendsArr
+    .map((legend) => {
+      const title = normalizeLegendName(getLegendTitle(legend));
+      let score = 0;
+
+      if (title === wanted) score = 3;
+      else if (wanted.length >= 2 && (title.startsWith(wanted) || title.endsWith(wanted))) score = 2;
+      else if (title.length >= 2 && (wanted.startsWith(title) || wanted.endsWith(title))) score = 1;
+
+      return { legend, score };
+    })
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  return scored[0]?.legend || null;
+}
+
+function getMatchupLegends(matchup, currentDeckLegend = null) {
+  const ids = getMatchupLegendIds(matchup);
+  const names = Array.isArray(matchup?.legendNames)
+    ? matchup.legendNames
+    : matchup?.legendName
+      ? [matchup.legendName]
+      : [];
+  const found = [];
+
+  const addLegend = (legend) => {
+    if (legend && !found.some((item) => item.id === legend.id)) {
+      found.push(legend);
+    }
+  };
+
+  // Prefer the current database IDs when they still resolve.
+  for (const id of ids) {
+    addLegend(legendsArr.find((legend) => String(legend.id) === String(id)));
+  }
+
+  // Names remain stable if the card source changes its internal IDs.
+  for (const name of names) {
+    const wanted = normalizeLegendName(name);
+    if (!wanted) continue;
+
+    addLegend(
+      legendsArr.find(
+        (legend) =>
+          normalizeLegendName(legend.cleanName) === wanted ||
+          normalizeLegendName(legend.name) === wanted ||
+          normalizeLegendName(getLegendTitle(legend)) === wanted
+      )
+    );
+  }
+
+  // Legacy matchups from the old API contain only obsolete IDs. Recover
+  // those rows from labels like "Irelia", "Yi", "Rek'Sai", and "Kha".
+  if (!found.length) {
+    if (normalizeLegendName(matchup?.deckName) === "mirror") {
+      addLegend(currentDeckLegend);
+    } else {
+      addLegend(findLegendFromMatchupName(matchup?.deckName));
+    }
+  }
+
+  return found;
+}
+
+function getGoingSecondPlan(matchup) {
+  const plan = matchup?.goingSecond;
+
+  return {
+    out: Array.isArray(plan?.out)
+      ? plan.out
+      : Array.isArray(matchup?.goingSecondOut)
+        ? matchup.goingSecondOut
+        : [],
+    in: Array.isArray(plan?.in)
+      ? plan.in
+      : Array.isArray(matchup?.goingSecondIn)
+        ? matchup.goingSecondIn
+        : [],
+  };
+}
+
+function hasGoingSecondPlan(matchup) {
+  const plan = getGoingSecondPlan(matchup);
+  return plan.out.length > 0 || plan.in.length > 0;
 }
 
 function LegendMiniCard({ legend, fallback = "?", matchupType = "Even Matchup", w = 28, h = 39 }) {
   const [fail, setFail] = useState(false);
-  const title = getLegendTitle(legend);
+  const title = getLegendFullName(legend);
 
   useEffect(() => setFail(false), [legend?.id, legend?.imageUrl]);
 
@@ -752,7 +988,9 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend...", mul
   }, [open]);
 
   const filtered = search
-    ? local.filter((l) => (l.cleanName || l.name).toLowerCase().includes(search.toLowerCase()))
+    ? local.filter((legend) =>
+        getLegendFullName(legend).toLowerCase().includes(search.toLowerCase())
+      )
     : local;
 
   const selectedIds = multiple
@@ -866,8 +1104,10 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend...", mul
                 }}
               >
                 {multiple
-                  ? selected.map(getLegendTitle).join(" / ")
-                  : selected[0]?.domain?.join(" / ") || ""}
+                  ? selected.length > 1
+                    ? selected.map(getLegendFullName).join(" / ")
+                    : getLegendSubtitle(selected[0])
+                  : getLegendSubtitle(selected[0]) || selected[0]?.domain?.join(" / ") || ""}
               </div>
             </div>
           </>
@@ -1015,9 +1255,9 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend...", mul
                     >
                       {getLegendTitle(leg)}
                     </div>
-                    {leg.name.includes(",") && (
+                    {getLegendSubtitle(leg) && getLegendSubtitle(leg) !== getLegendTitle(leg) && (
                       <div style={{ fontSize: 8.5, color: "#666", fontFamily: "'Cinzel',serif" }}>
-                        {leg.name.split(",").slice(1).join(",").trim()}
+                        {getLegendSubtitle(leg)}
                       </div>
                     )}
                     <div style={{ fontSize: 8.5, color: "#888", fontFamily: "'Cinzel',serif", marginTop: 1 }}>
@@ -1215,39 +1455,73 @@ const MINIBTN = {
 };
 
 // ── MATCHUP EDITOR ─────────────────────────────────────────────────────────
-function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }) {
-  const initialLegendIds = Array.isArray(initial?.legendIds)
-    ? initial.legendIds
-    : initial?.legendId
-      ? [initial.legendId]
-      : [];
+function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, currentDeckLegend, theme }) {
+  const resolvedInitialLegendIds = getMatchupLegends(initial, currentDeckLegend).map((legend) => legend.id);
+  const storedInitialLegendIds = getMatchupLegendIds(initial);
+  const initialGoingSecond = getGoingSecondPlan(initial);
+  const initialLegendIds = resolvedInitialLegendIds.length > 0
+    ? resolvedInitialLegendIds
+    : storedInitialLegendIds;
   const [deckName, setDeckName] = useState(initial?.deckName || "");
   const [legendIds, setLegendIds] = useState(initialLegendIds);
   const [type, setType] = useState(initial?.type || "Even Matchup");
   const [notes, setNotes] = useState(initial?.notes || "");
   const [out, setOut] = useState(initial?.out || []);
   const [ins, setIns] = useState(initial?.in || []);
+  const [includeGoingSecond, setIncludeGoingSecond] = useState(
+    initial?.goingSecond?.enabled === true || hasGoingSecondPlan(initial)
+  );
+  const [goingSecondOut, setGoingSecondOut] = useState(initialGoingSecond.out);
+  const [goingSecondIn, setGoingSecondIn] = useState(initialGoingSecond.in);
+  const autoDeckNameRef = useRef("");
 
   const T = theme || {};
   const selectedLegends = legendIds.map((id) => legendsArr.find((l) => l.id === id)).filter(Boolean);
+
+  const handleLegendSelection = (nextValue) => {
+    const nextIds = Array.isArray(nextValue) ? nextValue : nextValue ? [nextValue] : [];
+    setLegendIds(nextIds);
+
+    const selected = nextIds
+      .map((id) => legendsArr.find((legend) => String(legend.id) === String(id)))
+      .filter(Boolean);
+    const currentName = deckName.trim();
+    const canAutoName =
+      !currentName ||
+      /^(opponent|matchup|unknown)$/i.test(currentName) ||
+      currentName === autoDeckNameRef.current;
+
+    if (!canAutoName || !selected.length) return;
+
+    const nextName = selected.map(getLegendTitle).join(" / ");
+    autoDeckNameRef.current = nextName;
+    setDeckName(nextName);
+  };
 
   return (
     <div
       style={{
         background: T.bgPanel || "rgba(15,3,3,0.97)",
         border: `1px solid ${T.borderBright || "rgba(255,120,60,0.28)"}`,
-        borderRadius: 12,
-        padding: 18,
-        marginBottom: 16,
+        borderRadius: 15,
+        padding: 22,
+        marginBottom: 20,
+        boxShadow: "0 18px 50px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.035)",
       }}
     >
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 210px", gap: 16, marginBottom: 16 }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ fontSize: 14, color: "#fff", fontWeight: 900, letterSpacing: 1.4, marginBottom: 17 }}>
+        {initial ? "Edit Matchup Plan" : "New Matchup Plan"}
+      </div>
+      <div className="matchup-editor-top" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", gap: 22, marginBottom: 20 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
           <div>
             <label style={LS}>Deck Name</label>
             <input
               value={deckName}
-              onChange={(e) => setDeckName(e.target.value)}
+              onChange={(e) => {
+                autoDeckNameRef.current = "";
+                setDeckName(e.target.value);
+              }}
               placeholder="e.g. Classic Kai'Sa"
               style={{ ...IS, borderColor: T.border || "rgba(255,255,255,0.09)" }}
             />
@@ -1256,7 +1530,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
             <label style={LS}>Opponent Legends — multi-select</label>
             <LegendDropdown
               value={legendIds}
-              onChange={setLegendIds}
+              onChange={handleLegendSelection}
               placeholder="Click to select one or more legends..."
               multiple
             />
@@ -1303,9 +1577,10 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
             justifyContent: "center",
             gap: 8,
             background: "rgba(0,0,0,0.22)",
-            borderRadius: 8,
-            border: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
-            padding: 12,
+            borderRadius: 12,
+            border: `1px solid ${T.borderBright || "rgba(255,255,255,0.08)"}`,
+            padding: 16,
+            boxShadow: "inset 0 1px 18px rgba(0,0,0,0.3)",
           }}
         >
           {selectedLegends.length > 0 ? (
@@ -1316,17 +1591,19 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
                     key={leg.id}
                     name={leg.name}
                     wantedType="Legend"
-                    w={selectedLegends.length === 1 ? 110 : 72}
-                    h={selectedLegends.length === 1 ? 154 : 101}
+                    w={selectedLegends.length === 1 ? 132 : 84}
+                    h={selectedLegends.length === 1 ? 185 : 118}
                   />
                 ))}
               </div>
               <div style={{ textAlign: "center" }}>
-                <div style={{ fontSize: 11, color: "#fff", fontFamily: "'Cinzel',serif", fontWeight: 700 }}>
+                <div style={{ fontSize: 13, color: "#fff", fontFamily: "'Cinzel',serif", fontWeight: 900 }}>
                   {selectedLegends.length === 1 ? getLegendTitle(selectedLegends[0]) : `${selectedLegends.length} Legends`}
                 </div>
-                <div style={{ fontSize: 8.5, color: "#888", fontFamily: "'Cinzel',serif", marginTop: 1, lineHeight: 1.35 }}>
-                  {selectedLegends.map(getLegendTitle).join(" / ")}
+                <div style={{ fontSize: 9.5, color: "#999", fontFamily: "'Cinzel',serif", marginTop: 3, lineHeight: 1.4 }}>
+                  {selectedLegends.length === 1
+                    ? getLegendSubtitle(selectedLegends[0])
+                    : selectedLegends.map(getLegendFullName).join(" / ")}
                 </div>
                 {selectedLegends.length > 4 && (
                   <div style={{ fontSize: 8.5, color: T.accent || "#666", fontFamily: "'Cinzel',serif", marginTop: 2 }}>
@@ -1346,13 +1623,31 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14, maxHeight: 400, overflowY: "auto" }}>
-        <div>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          marginBottom: 9,
+          padding: "0 2px",
+        }}
+      >
+        <span style={{ fontSize: 9.5, color: "#bbb", letterSpacing: 1.4, textTransform: "uppercase", fontWeight: 700 }}>
+          Going first / default plan
+        </span>
+        <span style={{ fontSize: 8.5, color: "#555", fontFamily: "'Crimson Text',serif" }}>
+          Used unless a second plan is added below
+        </span>
+      </div>
+
+      <div className="matchup-editor-swaps" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 18, maxHeight: 470, overflowY: "auto" }}>
+        <div style={{ padding: 12, borderRadius: 10, background: "rgba(220,60,60,0.045)", border: "1px solid rgba(220,60,60,0.13)" }}>
           <div
             style={{
-              fontSize: 8.5,
-              color: "#666",
-              marginBottom: 5,
+              fontSize: 9.5,
+              color: "#ff8888",
+              marginBottom: 8,
               fontFamily: "'Cinzel',serif",
               textTransform: "uppercase",
               letterSpacing: 1.5,
@@ -1365,9 +1660,9 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
         <div>
           <div
             style={{
-              fontSize: 8.5,
-              color: "#666",
-              marginBottom: 5,
+              fontSize: 9.5,
+              color: "#7affa8",
+              marginBottom: 8,
               fontFamily: "'Cinzel',serif",
               textTransform: "uppercase",
               letterSpacing: 1.5,
@@ -1379,6 +1674,74 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
         </div>
       </div>
 
+      <button
+        type="button"
+        onClick={() => setIncludeGoingSecond((value) => !value)}
+        aria-expanded={includeGoingSecond}
+        style={{
+          width: "100%",
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          marginBottom: includeGoingSecond ? 10 : 18,
+          padding: "10px 12px",
+          textAlign: "left",
+          cursor: "pointer",
+          color: includeGoingSecond ? "#fff" : "#aaa",
+          background: includeGoingSecond ? `${T.glow || "rgba(255,255,255,0.04)"}` : "rgba(255,255,255,0.025)",
+          border: `1px solid ${includeGoingSecond ? T.borderBright || "rgba(255,255,255,0.18)" : T.border || "rgba(255,255,255,0.08)"}`,
+          borderRadius: 9,
+          fontFamily: "'Cinzel',serif",
+        }}
+      >
+        <span
+          style={{
+            width: 17,
+            height: 17,
+            borderRadius: 5,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+            fontSize: 10,
+            color: "#fff",
+            background: includeGoingSecond ? T.gradient || "#8b0000" : "rgba(255,255,255,0.04)",
+            border: `1px solid ${includeGoingSecond ? T.borderBright || "#777" : "rgba(255,255,255,0.12)"}`,
+          }}
+        >
+          {includeGoingSecond ? "✓" : ""}
+        </span>
+        <span style={{ flex: 1 }}>
+          <span style={{ display: "block", fontSize: 9.5, fontWeight: 700, letterSpacing: 0.8 }}>
+            Add a different plan when going second
+          </span>
+          <span style={{ display: "block", marginTop: 2, fontSize: 8.5, color: "#777", fontFamily: "'Crimson Text',serif", fontWeight: 400 }}>
+            Optional — leave this off when the same swaps work either way.
+          </span>
+        </span>
+        <span style={{ color: T.accent || "#999", fontSize: 12 }}>{includeGoingSecond ? "−" : "+"}</span>
+      </button>
+
+      {includeGoingSecond && (
+        <div
+          style={{
+            marginBottom: 18,
+            padding: 13,
+            borderRadius: 11,
+            background: "rgba(255,255,255,0.018)",
+            border: `1px solid ${T.border || "rgba(255,255,255,0.08)"}`,
+          }}
+        >
+          <div style={{ marginBottom: 10, fontSize: 9.5, color: T.accent || "#d4c090", letterSpacing: 1.5, textTransform: "uppercase", fontWeight: 700 }}>
+            Going second
+          </div>
+          <div className="matchup-editor-swaps" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+            <CardSelector cards={expandCards(mainDeck)} label="OUT" selected={goingSecondOut} onChange={setGoingSecondOut} theme={T} />
+            <CardSelector cards={expandCards(sideboard)} label="IN" selected={goingSecondIn} onChange={setGoingSecondIn} theme={T} />
+          </div>
+        </div>
+      )}
+
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
         <button
           onClick={onCancel}
@@ -1387,7 +1750,26 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
           Cancel
         </button>
         <button
-          onClick={() => onSave({ deckName, legendId: legendIds[0] || null, legendIds, type, notes, out, in: ins })}
+          onClick={() => {
+            const selected = legendIds
+              .map((id) => legendsArr.find((legend) => String(legend.id) === String(id)))
+              .filter(Boolean);
+
+            onSave({
+              deckName,
+              legendId: legendIds[0] || null,
+              legendIds,
+              legendName: selected[0]?.cleanName || selected[0]?.name || null,
+              legendNames: selected.map((legend) => legend.cleanName || legend.name),
+              type,
+              notes,
+              out,
+              in: ins,
+              goingSecond: includeGoingSecond
+                ? { enabled: true, out: goingSecondOut, in: goingSecondIn }
+                : null,
+            });
+          }}
           style={{
             ...BS,
             background: T.gradient || "linear-gradient(135deg,#8b0000,#c0392b)",
@@ -1402,33 +1784,40 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, theme }
 }
 
 // ── MATCHUP ROW ────────────────────────────────────────────────────────────
-function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
+function MatchupRow({ m, idx, onEdit, onDelete, currentDeckLegend, theme }) {
   const T = theme || {};
-  const matchupLegends = getMatchupLegends(m);
+  const matchupLegends = getMatchupLegends(m, currentDeckLegend);
   const legendLabel = matchupLegends.map(getLegendTitle).join(" / ");
+  const goingSecond = getGoingSecondPlan(m);
+  const showGoingSecond = hasGoingSecondPlan(m);
 
   return (
     <div
+      className="matchup-row"
       style={{
         display: "grid",
-        gridTemplateColumns: "260px 1fr 1fr",
+        gridTemplateColumns: "320px 1fr 1fr",
         borderBottom: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
-        background: idx % 2 === 0 ? `${T.glow || "rgba(255,255,255,0.012)"}` : "transparent",
+        borderLeft: `3px solid ${MATCHUP_COLOR[m.type] || T.accent || "#888"}`,
+        background: idx % 2 === 0
+          ? `linear-gradient(90deg,${T.glow || "rgba(255,255,255,0.018)"},rgba(255,255,255,0.012))`
+          : "rgba(0,0,0,0.08)",
+        minHeight: 82,
       }}
     >
-      <div style={{ padding: "9px 11px", display: "flex", alignItems: "center", gap: 9 }}>
+      <div style={{ padding: "12px 14px", display: "flex", alignItems: "center", gap: 12 }}>
         <LegendImageStrip
           legends={matchupLegends}
           fallback={m.deckName || "?"}
           matchupType={m.type}
-          cardWidth={27}
-          cardHeight={38}
-          maxWidth={126}
+          cardWidth={36}
+          cardHeight={50}
+          maxWidth={168}
         />
         <div style={{ minWidth: 0, flex: 1 }}>
           <div
             style={{
-              fontSize: 11.5,
+              fontSize: 13.5,
               color: "#fff",
               fontFamily: "'Cinzel',serif",
               fontWeight: 700,
@@ -1442,7 +1831,7 @@ function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
           {matchupLegends.length > 0 && (
             <div
               style={{
-                fontSize: 8.5,
+                fontSize: 9.5,
                 color: "#999",
                 fontFamily: "'Cinzel',serif",
                 marginTop: 1,
@@ -1455,11 +1844,11 @@ function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
               {legendLabel}
             </div>
           )}
-          <div style={{ fontSize: 9, color: MATCHUP_COLOR[m.type], marginTop: 1 }}>{m.type}</div>
+          <div style={{ fontSize: 9.5, color: MATCHUP_COLOR[m.type], marginTop: 3, letterSpacing: 0.4 }}>{m.type}</div>
         </div>
       </div>
 
-      <div style={{ padding: "9px 8px", display: "flex", flexWrap: "wrap", gap: 3, alignContent: "flex-start" }}>
+      <div style={{ padding: "12px 11px", display: "flex", flexWrap: "wrap", gap: 6, alignContent: "center", alignItems: "center" }}>
         {m.out?.map((c, i) => (
           <Badge key={i} name={c.name} count={c.count} isOut />
         ))}
@@ -1467,27 +1856,28 @@ function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
 
       <div
         style={{
-          padding: "9px 8px",
+          padding: "12px 11px",
           display: "flex",
           flexWrap: "wrap",
-          gap: 3,
-          alignContent: "flex-start",
+          gap: 6,
+          alignContent: "center",
+          alignItems: "center",
           borderLeft: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
         }}
       >
         {m.in?.map((c, i) => (
           <Badge key={i} name={c.name} count={c.count} isOut={false} />
         ))}
-        <div style={{ marginLeft: "auto", display: "flex", gap: 3, alignSelf: "flex-start" }}>
+        <div style={{ marginLeft: "auto", display: "flex", gap: 5, alignSelf: "center" }}>
           <button
             onClick={() => onEdit(idx)}
             style={{
               background: "rgba(52,152,219,0.14)",
               border: "1px solid #3498db33",
-              borderRadius: 4,
+              borderRadius: 6,
               cursor: "pointer",
-              padding: "2px 6px",
-              fontSize: 10,
+              padding: "5px 8px",
+              fontSize: 11,
               color: "#7ac",
             }}
           >
@@ -1498,10 +1888,10 @@ function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
             style={{
               background: "rgba(231,76,60,0.14)",
               border: "1px solid #e74c3c33",
-              borderRadius: 4,
+              borderRadius: 6,
               cursor: "pointer",
-              padding: "2px 6px",
-              fontSize: 10,
+              padding: "5px 8px",
+              fontSize: 11,
               color: "#e88",
             }}
           >
@@ -1509,40 +1899,73 @@ function MatchupRow({ m, idx, onEdit, onDelete, theme }) {
           </button>
         </div>
       </div>
+
+      {showGoingSecond && (
+        <div
+          className="matchup-second-row"
+          style={{
+            gridColumn: "1 / -1",
+            display: "grid",
+            gridTemplateColumns: "320px 1fr 1fr",
+            borderTop: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
+            background: "rgba(255,255,255,0.018)",
+          }}
+        >
+          <div style={{ padding: "8px 14px", display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ color: T.accent || "#d4c090", fontSize: 9, fontWeight: 700, letterSpacing: 1.2, textTransform: "uppercase" }}>
+              Going second
+            </span>
+            <span style={{ color: "#555", fontSize: 8, fontFamily: "'Crimson Text',serif" }}>alternate plan</span>
+          </div>
+          <div style={{ padding: "7px 11px", display: "flex", flexWrap: "wrap", gap: 5, alignItems: "center" }}>
+            {goingSecond.out.map((card, index) => (
+              <Badge key={`${card.name}-${index}`} name={card.name} count={card.count} isOut />
+            ))}
+          </div>
+          <div style={{ padding: "7px 11px", display: "flex", flexWrap: "wrap", gap: 5, alignItems: "center", borderLeft: `1px solid ${T.border || "rgba(255,255,255,0.05)"}` }}>
+            {goingSecond.in.map((card, index) => (
+              <Badge key={`${card.name}-${index}`} name={card.name} count={card.count} isOut={false} />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 // ── GUIDE PREVIEW ──────────────────────────────────────────────────────────
-function PreviewMatchupRow({ m, idx, theme }) {
+function PreviewMatchupRow({ m, idx, currentDeckLegend, theme }) {
   const T = theme || {};
-  const matchupLegends = getMatchupLegends(m);
+  const matchupLegends = getMatchupLegends(m, currentDeckLegend);
   const legendLabel = matchupLegends.map(getLegendTitle).join(" / ");
+  const goingSecond = getGoingSecondPlan(m);
+  const showGoingSecond = hasGoingSecondPlan(m);
   const rowBg = idx % 2 === 0 ? `rgba(255,255,255,0.012)` : "transparent";
 
   return (
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "250px 1fr 1fr",
+        gridTemplateColumns: "310px 1fr 1fr",
         borderBottom: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
+        borderLeft: `3px solid ${MATCHUP_COLOR[m.type] || T.accent || "#888"}`,
         background: rowBg,
-        minHeight: 64,
+        minHeight: 80,
       }}
     >
-      <div style={{ padding: "8px 11px", display: "flex", alignItems: "center", gap: 8 }}>
+      <div style={{ padding: "11px 14px", display: "flex", alignItems: "center", gap: 11 }}>
         <LegendImageStrip
           legends={matchupLegends}
           fallback={m.deckName || "?"}
           matchupType={m.type}
-          cardWidth={25}
-          cardHeight={35}
-          maxWidth={116}
+          cardWidth={34}
+          cardHeight={48}
+          maxWidth={156}
         />
         <div style={{ minWidth: 0, flex: 1 }}>
           <div
             style={{
-              fontSize: 11,
+              fontSize: 13,
               color: "#fff",
               fontFamily: "'Cinzel',serif",
               fontWeight: 700,
@@ -1556,7 +1979,7 @@ function PreviewMatchupRow({ m, idx, theme }) {
           {matchupLegends.length > 0 && (
             <div
               style={{
-                fontSize: 8,
+                fontSize: 9.5,
                 color: "#aaa",
                 fontFamily: "'Cinzel',serif",
                 marginTop: 1,
@@ -1569,16 +1992,16 @@ function PreviewMatchupRow({ m, idx, theme }) {
               {legendLabel}
             </div>
           )}
-          <div style={{ fontSize: 9, color: MATCHUP_COLOR[m.type], marginTop: 1 }}>{m.type}</div>
+          <div style={{ fontSize: 9.5, color: MATCHUP_COLOR[m.type], marginTop: 3, letterSpacing: 0.35 }}>{m.type}</div>
           {m.notes && (
-            <div style={{ fontSize: 8, color: "#888", fontFamily: "'Crimson Text',serif", marginTop: 2, lineHeight: 1.4 }}>
+            <div style={{ fontSize: 9.5, color: "#999", fontFamily: "'Crimson Text',serif", marginTop: 4, lineHeight: 1.4 }}>
               {m.notes}
             </div>
           )}
         </div>
       </div>
 
-      <div style={{ padding: "7px 8px", display: "flex", flexWrap: "wrap", gap: 3, alignContent: "flex-start" }}>
+      <div style={{ padding: "11px 10px", display: "flex", flexWrap: "wrap", gap: 6, alignContent: "center", alignItems: "center" }}>
         {m.out?.map((c, i) => (
           <Badge key={i} name={c.name} count={c.count} isOut />
         ))}
@@ -1586,11 +2009,12 @@ function PreviewMatchupRow({ m, idx, theme }) {
 
       <div
         style={{
-          padding: "7px 8px",
+          padding: "11px 10px",
           display: "flex",
           flexWrap: "wrap",
-          gap: 3,
-          alignContent: "flex-start",
+          gap: 6,
+          alignContent: "center",
+          alignItems: "center",
           borderLeft: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
         }}
       >
@@ -1598,6 +2022,32 @@ function PreviewMatchupRow({ m, idx, theme }) {
           <Badge key={i} name={c.name} count={c.count} isOut={false} />
         ))}
       </div>
+
+      {showGoingSecond && (
+        <div
+          style={{
+            gridColumn: "1 / -1",
+            display: "grid",
+            gridTemplateColumns: "310px 1fr 1fr",
+            borderTop: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
+            background: "rgba(255,255,255,0.018)",
+          }}
+        >
+          <div style={{ padding: "7px 14px", color: T.accent || "#d4c090", fontSize: 8.5, fontWeight: 700, letterSpacing: 1.2, textTransform: "uppercase" }}>
+            Going second
+          </div>
+          <div style={{ padding: "6px 10px", display: "flex", flexWrap: "wrap", gap: 5, alignItems: "center" }}>
+            {goingSecond.out.map((card, index) => (
+              <Badge key={`${card.name}-${index}`} name={card.name} count={card.count} isOut />
+            ))}
+          </div>
+          <div style={{ padding: "6px 10px", display: "flex", flexWrap: "wrap", gap: 5, alignItems: "center", borderLeft: `1px solid ${T.border || "rgba(255,255,255,0.05)"}` }}>
+            {goingSecond.in.map((card, index) => (
+              <Badge key={`${card.name}-${index}`} name={card.name} count={card.count} isOut={false} />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1644,12 +2094,14 @@ function PrintCardGroup({ title, cards, isOut = false }) {
   );
 }
 
-function PrintMatchupCard({ matchup, idx }) {
-  const legends = getMatchupLegends(matchup);
+function PrintMatchupCard({ matchup, idx, currentDeckLegend }) {
+  const legends = getMatchupLegends(matchup, currentDeckLegend);
   const legendLabel = legends.map(getLegendTitle).join(" / ");
   const opponent = matchup.deckName || legendLabel || `Matchup ${idx + 1}`;
   const secondary = matchup.deckName && legendLabel ? legendLabel : "";
   const tone = MATCHUP_COLOR[matchup.type] || "#999";
+  const goingSecond = getGoingSecondPlan(matchup);
+  const showGoingSecond = hasGoingSecondPlan(matchup);
 
   return (
     <article className="print-matchup-card" style={{ borderLeft: `4px solid ${tone}` }}>
@@ -1693,6 +2145,16 @@ function PrintMatchupCard({ matchup, idx }) {
         <PrintCardGroup title="Bring IN" cards={matchup.in} />
       </div>
 
+      {showGoingSecond && (
+        <div className="print-second-plan">
+          <div className="print-second-label">Going second</div>
+          <div className="print-swap-grid">
+            <PrintCardGroup title="Take OUT" cards={goingSecond.out} isOut />
+            <PrintCardGroup title="Bring IN" cards={goingSecond.in} />
+          </div>
+        </div>
+      )}
+
       {matchup.notes && (
         <div className="print-notes-block">
           <span className="print-notes-label">Notes</span>
@@ -1706,6 +2168,7 @@ function PrintMatchupCard({ matchup, idx }) {
 function PrintSideboardGuide({ deckName, author, matchups, parsed }) {
   const legendName = parsed?.legend?.[0]?.name || "";
   const championName = parsed?.champion?.[0]?.name || "";
+  const currentDeckLegend = legendName ? lookupCard(legendName, "Legend") : null;
 
   return (
     <section className="print-sheet">
@@ -1726,7 +2189,7 @@ function PrintSideboardGuide({ deckName, author, matchups, parsed }) {
       {matchups?.length ? (
         <div className="print-matchup-list">
           {matchups.map((m, i) => (
-            <PrintMatchupCard key={i} matchup={m} idx={i} />
+            <PrintMatchupCard key={i} matchup={m} idx={i} currentDeckLegend={currentDeckLegend} />
           ))}
         </div>
       ) : (
@@ -1751,13 +2214,14 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
   return (
     <div
       style={{
-        width: 940,
-        minHeight: 580,
+        width: 1180,
+        minHeight: 700,
         position: "relative",
         overflow: "hidden",
         fontFamily: "'Cinzel',serif",
         border: `1.5px solid ${T.borderBright || "rgba(255,80,30,0.18)"}`,
-        borderRadius: 4,
+        borderRadius: 16,
+        boxShadow: `0 28px 80px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.04)`,
       }}
     >
       {bgCard?.imageUrl && (
@@ -1771,8 +2235,8 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
             height: "100%",
             objectFit: "cover",
             objectPosition: "top center",
-            opacity: 0.16,
-            filter: "blur(2px) saturate(1.5)",
+            opacity: 0.18,
+            filter: "blur(3px) saturate(1.55)",
             transform: "scale(1.06)",
           }}
         />
@@ -1810,9 +2274,9 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
       />
 
       <div style={{ position: "relative", zIndex: 1 }}>
-        <div style={{ textAlign: "center", padding: "15px 26px 5px" }}>
+        <div style={{ textAlign: "center", padding: "24px 32px 11px" }}>
           {runes.length > 0 && (
-            <div style={{ display: "flex", justifyContent: "center", gap: 4, marginBottom: 6 }}>
+            <div style={{ display: "flex", justifyContent: "center", gap: 5, marginBottom: 9 }}>
               {runes.map((r) => {
                 const dom = r.name.replace(/\s*rune\s*/i, "").trim();
                 const c = DOMAIN_COLORS[dom] || DOMAIN_COLORS.Colorless;
@@ -1822,8 +2286,8 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
                     <div
                       key={`${r.name}-${i}`}
                       style={{
-                        width: 6,
-                        height: 6,
+                        width: 7,
+                        height: 7,
                         borderRadius: "50%",
                         background: c.border,
                         boxShadow: `0 0 4px ${c.border}99`,
@@ -1837,17 +2301,17 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
           <h1
             style={{
               margin: "0 0 2px",
-              fontSize: 27,
+              fontSize: 34,
               fontWeight: 900,
               color: "#fff",
-              letterSpacing: 2,
+              letterSpacing: 2.8,
               textShadow: `0 0 28px ${T.glow || "rgba(255,100,50,0.38)"}`,
             }}
           >
             {deckName || "Deck Name"}
           </h1>
-          <h2 style={{ margin: 0, fontSize: 11, fontWeight: 400, color: T.accent || "#b09070", letterSpacing: 4, opacity: 0.7 }}>
-            Quick Guide
+          <h2 style={{ margin: 0, fontSize: 12, fontWeight: 700, color: T.accent || "#b09070", letterSpacing: 5, opacity: 0.8 }}>
+            Sideboard Quick Guide
           </h2>
         </div>
 
@@ -1855,29 +2319,30 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
           style={{
             height: 1,
             background: `linear-gradient(90deg,transparent,${T.primary || "rgba(255,100,50,0.28)"},transparent)`,
-            margin: "7px 22px",
+            margin: "9px 28px 12px",
           }}
         />
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 252px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 330px" }}>
           <div style={{ borderRight: `1px solid ${T.border || "rgba(255,255,255,0.05)"}` }}>
-            <div style={{ padding: "7px 13px 3px" }}>
-              <span style={{ fontSize: 12.5, fontWeight: 900, color: "#fff", letterSpacing: 1 }}>Sideboarding</span>
+            <div style={{ padding: "10px 16px 8px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span style={{ fontSize: 14, fontWeight: 900, color: "#fff", letterSpacing: 1.4 }}>Sideboarding</span>
+              <span style={{ fontSize: 9, color: T.accent || "#888", letterSpacing: 1 }}>{matchups.length} MATCHUPS</span>
             </div>
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "250px 1fr 1fr",
+                gridTemplateColumns: "310px 1fr 1fr",
                 borderBottom: `1px solid ${T.borderBright || "rgba(255,80,30,0.18)"}`,
                 background: T.glow,
               }}
             >
               <div />
-              <div style={{ padding: "3px 8px", fontSize: 8.5, color: "#666", letterSpacing: 2 }}>OUT</div>
+              <div style={{ padding: "6px 10px", fontSize: 9.5, color: "#ff8888", letterSpacing: 2 }}>OUT</div>
               <div
                 style={{
-                  padding: "3px 8px",
-                  fontSize: 8.5,
+                  padding: "6px 10px",
+                  fontSize: 9.5,
                   color: "#6effa8",
                   letterSpacing: 2,
                   borderLeft: `1px solid ${T.border || "rgba(255,255,255,0.05)"}`,
@@ -1890,32 +2355,34 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
             {matchups.length === 0 ? (
               <div style={{ padding: 16, color: "#2a2a2a", fontSize: 10, fontStyle: "italic" }}>No matchups added.</div>
             ) : (
-              matchups.map((m, i) => <PreviewMatchupRow key={i} m={m} idx={i} theme={T} />)
+              matchups.map((m, i) => (
+                <PreviewMatchupRow key={i} m={m} idx={i} currentDeckLegend={bgCard} theme={T} />
+              ))
             )}
           </div>
 
-          <div style={{ padding: "8px 11px", display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 15, background: "rgba(0,0,0,0.12)" }}>
             {(legCard || cmpCard) && (
-              <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+              <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
                 {legCard && (
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                    <div style={{ fontSize: 7, color: T.accent || "#d4c090", letterSpacing: 2, textTransform: "uppercase", fontWeight: 700 }}>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
+                    <div style={{ fontSize: 8, color: T.accent || "#d4c090", letterSpacing: 2.2, textTransform: "uppercase", fontWeight: 700 }}>
                       Legend
                     </div>
-                    <FullCard name={legCard.name} wantedType="Legend" w={100} h={140} />
-                    <div style={{ fontSize: 8, color: "#fff", fontWeight: 700, textAlign: "center", maxWidth: 100 }}>
+                    <FullCard name={legCard.name} wantedType="Legend" w={126} h={176} />
+                    <div style={{ fontSize: 9.5, color: "#fff", fontWeight: 700, textAlign: "center", maxWidth: 126 }}>
                       {legCard.name.split(",")[0]}
                     </div>
                   </div>
                 )}
 
                 {cmpCard && (
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                    <div style={{ fontSize: 7, color: "#b0b0d4", letterSpacing: 2, textTransform: "uppercase", fontWeight: 700 }}>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
+                    <div style={{ fontSize: 8, color: "#b0b0d4", letterSpacing: 2.2, textTransform: "uppercase", fontWeight: 700 }}>
                       Champion
                     </div>
-                    <FullCard name={cmpCard.name} wantedType="Champion" w={100} h={140} />
-                    <div style={{ fontSize: 8, color: "#fff", fontWeight: 700, textAlign: "center", maxWidth: 100 }}>
+                    <FullCard name={cmpCard.name} wantedType="Champion" w={126} h={176} />
+                    <div style={{ fontSize: 9.5, color: "#fff", fontWeight: 700, textAlign: "center", maxWidth: 126 }}>
                       {cmpCard.name.split(",")[0]}
                     </div>
                   </div>
@@ -1925,10 +2392,10 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
 
             {battlefields.length > 0 && (
               <div>
-                <div style={{ fontSize: 9.5, fontWeight: 900, color: T.accent || "#fff", letterSpacing: 1, marginBottom: 4 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 900, color: T.accent || "#fff", letterSpacing: 1.4, marginBottom: 7 }}>
                   Battlefields
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 7, alignItems: "center" }}>
                   {battlefields.map((b, i) => (
                     <BfCard key={i} name={b.name} note={b.note} />
                   ))}
@@ -1938,7 +2405,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
 
             {runes.length > 0 && (
               <div>
-                <div style={{ fontSize: 9.5, fontWeight: 900, color: T.accent || "#fff", letterSpacing: 1, marginBottom: 4 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 900, color: T.accent || "#fff", letterSpacing: 1.4, marginBottom: 7 }}>
                   Runes
                 </div>
                 {runes.map((r, i) => (
@@ -1952,14 +2419,15 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
         <div
           style={{
             borderTop: `1px solid ${T.border || "rgba(255,80,30,0.1)"}`,
-            padding: "7px 22px",
+            padding: "10px 28px",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             background: T.glow,
           }}
         >
-          {author && <div style={{ fontSize: 8, color: T.accent || "#555", opacity: 0.7 }}>{author}</div>}
+          {author && <div style={{ fontSize: 9.5, color: T.accent || "#777", opacity: 0.82 }}>Prepared by {author}</div>}
+          <div style={{ fontSize: 8.5, color: "#666", letterSpacing: 1.1 }}>RIFTBOUND MATCHUP GUIDE</div>
         </div>
       </div>
     </div>
@@ -1967,7 +2435,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
 }
 
 // ── DECK PREVIEW ───────────────────────────────────────────────────────────
-function DeckPreview({ parsed, theme }) {
+function DeckPreviewLegacy({ parsed, theme }) {
   const { legend, champion, mainDeck, battlefields, runes, sideboard } = parsed;
   const T = theme || {};
   const ac = T.accent || "#c4a870";
@@ -2108,6 +2576,293 @@ function DeckPreview({ parsed, theme }) {
             ))}
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+function DeckPreviewSection({ title, meta, color, theme, children }) {
+  const T = theme || {};
+
+  return (
+    <section
+      style={{
+        background: "linear-gradient(145deg,rgba(255,255,255,0.035),rgba(0,0,0,0.18))",
+        border: `1px solid ${T.border || "rgba(255,255,255,0.08)"}`,
+        borderRadius: 12,
+        padding: 15,
+        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.035), 0 10px 28px rgba(0,0,0,0.16)`,
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          marginBottom: 13,
+          paddingBottom: 9,
+          borderBottom: `1px solid ${T.border || "rgba(255,255,255,0.07)"}`,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+          <span
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: "50%",
+              background: color,
+              boxShadow: `0 0 10px ${color}`,
+              flexShrink: 0,
+            }}
+          />
+          <span style={{ fontSize: 11, fontWeight: 900, color: "#fff", letterSpacing: 1.8, textTransform: "uppercase" }}>
+            {title}
+          </span>
+        </div>
+        {meta && (
+          <span
+            style={{
+              padding: "3px 8px",
+              borderRadius: 20,
+              background: `${color}18`,
+              border: `1px solid ${color}40`,
+              color,
+              fontSize: 8.5,
+              fontWeight: 700,
+              letterSpacing: 0.8,
+            }}
+          >
+            {meta}
+          </span>
+        )}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function DeckPreviewCardTile({ card, theme, sideboard = false }) {
+  const T = theme || {};
+  const accent = sideboard ? "#6effa8" : T.accent || "#d4b070";
+
+  return (
+    <div style={{ width: 76, display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
+      <div style={{ position: "relative" }}>
+        <Thumb
+          name={card.name}
+          w={72}
+          h={101}
+          radius={7}
+          border={`1px solid ${sideboard ? "rgba(110,255,168,0.32)" : T.borderBright || "rgba(255,160,80,0.3)"}`}
+        />
+        <span
+          style={{
+            position: "absolute",
+            top: 5,
+            right: 5,
+            minWidth: 22,
+            height: 22,
+            padding: "0 5px",
+            borderRadius: 11,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "rgba(5,3,3,0.9)",
+            border: `1px solid ${accent}88`,
+            color: accent,
+            fontSize: 10,
+            fontWeight: 900,
+            boxShadow: "0 2px 8px rgba(0,0,0,0.65)",
+          }}
+        >
+          ×{card.count}
+        </span>
+      </div>
+      <div
+        title={card.name}
+        style={{
+          width: "100%",
+          minHeight: 24,
+          color: "#c7c0c0",
+          fontSize: 8.2,
+          fontFamily: "'Cinzel',serif",
+          fontWeight: 700,
+          textAlign: "center",
+          lineHeight: 1.35,
+          overflow: "hidden",
+          display: "-webkit-box",
+          WebkitLineClamp: 2,
+          WebkitBoxOrient: "vertical",
+        }}
+      >
+        {card.name}
+      </div>
+    </div>
+  );
+}
+
+function DeckPreviewFeatureCard({ entry, type, theme }) {
+  if (!entry) return null;
+
+  const T = theme || {};
+  const isLegend = type === "Legend";
+  const resolved = lookupCard(entry.name, isLegend ? "Legend" : "Champion");
+  const character = isLegend && resolved ? getLegendTitle(resolved) : entry.name.split(",")[0].trim();
+  const subtitle = isLegend && resolved
+    ? getLegendSubtitle(resolved)
+    : entry.name.includes(",")
+      ? entry.name.split(",").slice(1).join(",").trim()
+      : "";
+  const accent = isLegend ? T.accent || "#e0b070" : "#b9b6ef";
+
+  return (
+    <div
+      style={{
+        minHeight: 212,
+        display: "grid",
+        gridTemplateColumns: "126px 1fr",
+        alignItems: "center",
+        gap: 17,
+        padding: 14,
+        borderRadius: 11,
+        background: `linear-gradient(135deg,${T.glow || "rgba(255,120,60,0.1)"},rgba(0,0,0,0.22))`,
+        border: `1px solid ${isLegend ? T.borderBright || "rgba(255,160,80,0.3)" : "rgba(185,182,239,0.25)"}`,
+      }}
+    >
+      <FullCard name={entry.name} wantedType={type} w={126} h={176} />
+      <div style={{ minWidth: 0 }}>
+        <div style={{ color: accent, fontSize: 8.5, letterSpacing: 2.3, textTransform: "uppercase", marginBottom: 7 }}>
+          {type}
+        </div>
+        <div style={{ color: "#fff", fontSize: 17, fontWeight: 900, lineHeight: 1.15, letterSpacing: 0.6 }}>
+          {character || entry.name}
+        </div>
+        {subtitle && (
+          <div style={{ color: "#aaa", fontSize: 10, lineHeight: 1.4, marginTop: 6, fontFamily: "'Crimson Text',serif" }}>
+            {subtitle}
+          </div>
+        )}
+        <div
+          style={{
+            width: 44,
+            height: 2,
+            marginTop: 12,
+            borderRadius: 2,
+            background: `linear-gradient(90deg,${accent},transparent)`,
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function DeckPreview({ parsed, theme }) {
+  const { legend, champion, mainDeck, battlefields, runes, sideboard } = parsed;
+  const T = theme || {};
+  const mainCount = mainDeck.reduce((sum, card) => sum + card.count, 0);
+  const sideCount = sideboard.reduce((sum, card) => sum + card.count, 0);
+  const runeCount = runes.reduce((sum, rune) => sum + rune.count, 0);
+  const statItems = [
+    [mainCount, "Main"],
+    [sideCount, "Side"],
+    [battlefields.reduce((sum, card) => sum + card.count, 0), "Fields"],
+    [runeCount, "Runes"],
+  ];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 18,
+          padding: "15px 17px",
+          borderRadius: 12,
+          background: `linear-gradient(120deg,${T.glow || "rgba(255,120,60,0.12)"},rgba(255,255,255,0.025),rgba(0,0,0,0.18))`,
+          border: `1px solid ${T.borderBright || "rgba(255,150,80,0.25)"}`,
+        }}
+      >
+        <div style={{ padding: 12, borderRadius: 10, background: "rgba(60,200,120,0.045)", border: "1px solid rgba(60,200,120,0.13)" }}>
+          <div style={{ color: "#fff", fontSize: 16, fontWeight: 900, letterSpacing: 1.4 }}>Deck Overview</div>
+          <div style={{ color: "#777", fontSize: 9, marginTop: 4, fontFamily: "'Crimson Text',serif" }}>
+            Visual card breakdown and sideboard composition
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 7, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          {statItems.map(([value, label]) => (
+            <div
+              key={label}
+              style={{
+                minWidth: 57,
+                padding: "6px 9px",
+                textAlign: "center",
+                borderRadius: 8,
+                background: "rgba(0,0,0,0.25)",
+                border: `1px solid ${T.border || "rgba(255,255,255,0.08)"}`,
+              }}
+            >
+              <div style={{ color: T.accent || "#e0b070", fontSize: 14, fontWeight: 900 }}>{value}</div>
+              <div style={{ color: "#777", fontSize: 7.5, letterSpacing: 1.1, textTransform: "uppercase" }}>{label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {(legend.length > 0 || champion.length > 0) && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(300px,1fr))", gap: 14 }}>
+          {legend.map((entry, index) => (
+            <DeckPreviewFeatureCard key={`legend-${index}`} entry={entry} type="Legend" theme={T} />
+          ))}
+          {champion.map((entry, index) => (
+            <DeckPreviewFeatureCard key={`champion-${index}`} entry={entry} type="Champion" theme={T} />
+          ))}
+        </div>
+      )}
+
+      {mainDeck.length > 0 && (
+        <DeckPreviewSection title="Main Deck" meta={`${mainCount} cards · ${mainDeck.length} unique`} color={T.accent || "#d4b070"} theme={T}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "14px 10px", alignItems: "flex-start" }}>
+            {mainDeck.map((card, index) => (
+              <DeckPreviewCardTile key={`${card.name}-${index}`} card={card} theme={T} />
+            ))}
+          </div>
+        </DeckPreviewSection>
+      )}
+
+      {(battlefields.length > 0 || runes.length > 0) && (
+        <div style={{ display: "grid", gridTemplateColumns: battlefields.length && runes.length ? "minmax(0,1.45fr) minmax(240px,0.55fr)" : "1fr", gap: 14 }}>
+          {battlefields.length > 0 && (
+            <DeckPreviewSection title="Battlefields" meta={`${battlefields.reduce((sum, card) => sum + card.count, 0)} cards`} color="#e6a15b" theme={T}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 9 }}>
+                {battlefields.map((card, index) => (
+                  <BfCard key={`${card.name}-${index}`} name={card.name} note={card.note} />
+                ))}
+              </div>
+            </DeckPreviewSection>
+          )}
+
+          {runes.length > 0 && (
+            <DeckPreviewSection title="Runes" meta={`${runeCount} total`} color={T.accent || "#d4b070"} theme={T}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {runes.map((rune, index) => (
+                  <RuneRow key={`${rune.name}-${index}`} name={rune.name} count={rune.count} />
+                ))}
+              </div>
+            </DeckPreviewSection>
+          )}
+        </div>
+      )}
+
+      {sideboard.length > 0 && (
+        <DeckPreviewSection title="Sideboard" meta={`${sideCount} cards · ${sideboard.length} unique`} color="#6effa8" theme={T}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "14px 10px", alignItems: "flex-start" }}>
+            {sideboard.map((card, index) => (
+              <DeckPreviewCardTile key={`${card.name}-${index}`} card={card} theme={T} sideboard />
+            ))}
+          </div>
+        </DeckPreviewSection>
       )}
     </div>
   );
@@ -2303,6 +3058,8 @@ export default function App() {
   const [matchups, setMatchups] = useState(initialState?.matchups || []);
   const [editing, setEditing] = useState(null);
   const [panel, setPanel] = useState(initialState?.panel || "deck");
+  const [matchupQuery, setMatchupQuery] = useState("");
+  const [matchupTypeFilter, setMatchupTypeFilter] = useState("All");
   const [saveStatus, setSaveStatus] = useState(initialState?.savedAt ? "Loaded saved guide" : "");
   const [savingPng, setSavingPng] = useState(false);
   const previewRef = useRef(null);
@@ -2312,6 +3069,94 @@ export default function App() {
   const theme = useMemo(() => deriveTheme(parsed.runes), [parsed.runes]);
   const legendCard = parsed.legend[0];
   const bgLegend = legendCard ? lookupCard(legendCard.name, "Legend") : null;
+
+  const matchupCounts = useMemo(
+    () =>
+      MATCHUP_TYPES.reduce(
+        (counts, matchupType) => ({
+          ...counts,
+          [matchupType]: matchups.filter((matchup) => matchup.type === matchupType).length,
+        }),
+        {}
+      ),
+    [matchups]
+  );
+
+  const filteredMatchups = useMemo(() => {
+    const query = matchupQuery.trim().toLowerCase();
+
+    return matchups
+      .map((matchup, index) => ({ matchup, index }))
+      .filter(({ matchup }) => {
+        if (matchupTypeFilter !== "All" && matchup.type !== matchupTypeFilter) return false;
+        if (!query) return true;
+
+        const legendNames = getMatchupLegends(matchup, bgLegend).map(getLegendFullName);
+        const goingSecond = getGoingSecondPlan(matchup);
+        const swapNames = [
+          ...(matchup.out || []),
+          ...(matchup.in || []),
+          ...goingSecond.out,
+          ...goingSecond.in,
+        ].map((card) => card.name);
+        const searchable = [
+          matchup.deckName,
+          matchup.type,
+          matchup.notes,
+          ...legendNames,
+          ...swapNames,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+
+        return searchable.includes(query);
+      });
+  }, [matchups, matchupQuery, matchupTypeFilter, ready, bgLegend?.id]);
+
+  // Upgrade saved matchups created before stable Legend names were stored.
+  // This runs once card data is ready and then autosave persists the repair.
+  useEffect(() => {
+    if (!ready || !legendsArr.length) return;
+
+    setMatchups((current) => {
+      let changed = false;
+
+      const migrated = current.map((matchup) => {
+        const resolved = getMatchupLegends(matchup, bgLegend);
+        if (!resolved.length) return matchup;
+
+        const legendIds = resolved.map((legend) => legend.id);
+        const legendNames = resolved.map((legend) => legend.cleanName || legend.name);
+        const oldIds = getMatchupLegendIds(matchup).map(String);
+        const oldNames = Array.isArray(matchup?.legendNames)
+          ? matchup.legendNames.map(String)
+          : matchup?.legendName
+            ? [String(matchup.legendName)]
+            : [];
+
+        const sameIds =
+          oldIds.length === legendIds.length &&
+          oldIds.every((id, index) => id === String(legendIds[index]));
+        const sameNames =
+          oldNames.length === legendNames.length &&
+          oldNames.every((name, index) => name === String(legendNames[index]));
+
+        if (sameIds && sameNames) return matchup;
+
+        changed = true;
+        return {
+          ...matchup,
+          legendId: legendIds[0] || null,
+          legendIds,
+          legendName: legendNames[0] || null,
+          legendNames,
+        };
+      });
+
+      return changed ? migrated : current;
+    });
+  }, [ready, bgLegend?.id]);
 
   const saveMatchup = (d) => {
     if (editing === "new") setMatchups((m) => [...m, d]);
@@ -2427,6 +3272,50 @@ export default function App() {
         ::-webkit-scrollbar-track{background:${theme.bg}}
         ::-webkit-scrollbar-thumb{background:${theme.scrollThumb};border-radius:3px}
         @keyframes spin{to{transform:rotate(360deg)}}
+
+        .editor-sidebar{
+          position:sticky;
+          top:16px;
+          align-self:start;
+          max-height:calc(100vh - 32px);
+          overflow-y:auto;
+          padding-right:4px;
+        }
+
+        .matchup-table-scroll{
+          overflow-x:auto;
+        }
+
+        @media(max-width:1180px){
+          .build-layout{grid-template-columns:1fr!important}
+          .editor-sidebar{
+            position:static!important;
+            max-height:none!important;
+            overflow:visible!important;
+            padding-right:0!important;
+          }
+          .matchup-editor-top{grid-template-columns:1fr!important}
+          .matchup-editor-swaps{
+            grid-template-columns:1fr!important;
+            max-height:none!important;
+          }
+          .matchup-tools{grid-template-columns:1fr!important}
+        }
+
+        @media(max-width:760px){
+          .topbar-shell{
+            align-items:flex-start!important;
+            flex-direction:column!important;
+          }
+          .topbar-actions{
+            align-items:flex-start!important;
+            flex-wrap:wrap!important;
+          }
+          .matchup-table-head,.matchup-row,.matchup-second-row{
+            grid-template-columns:280px 290px 290px!important;
+            min-width:860px;
+          }
+        }
 
         /* Dedicated PDF / print layout */
         .print-sheet{display:none}
@@ -2600,6 +3489,21 @@ export default function App() {
             gap:1.8mm;
           }
 
+          .print-second-plan{
+            margin-top:1.6mm;
+            padding-top:1.4mm;
+            border-top:1px dashed #d7d7d7;
+          }
+
+          .print-second-label{
+            margin-bottom:1mm;
+            color:#555;
+            font-size:6.3pt;
+            font-weight:700;
+            letter-spacing:0.45pt;
+            text-transform:uppercase;
+          }
+
           .print-card-group{
             border:1px solid #e5e5e5;
             border-radius:2.3mm;
@@ -2764,6 +3668,7 @@ export default function App() {
       )}
 
       <div
+        className="topbar-shell"
         style={{
           background: theme.topbar,
           borderBottom: `1px solid ${theme.border}`,
@@ -2774,7 +3679,7 @@ export default function App() {
         }}
       >
         <div style={{ fontWeight: 900, fontSize: 14, letterSpacing: 3, color: "#d4c090" }}>⚔️ RIFTBOUND GUIDE BUILDER</div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div className="topbar-actions" style={{ display: "flex", alignItems: "center", gap: 12 }}>
           {parsed.runes.length > 0 && (
             <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
               {parsed.runes.map((r) => {
@@ -2886,10 +3791,10 @@ export default function App() {
         </div>
       )}
 
-      <div style={{ maxWidth: 1400, margin: "0 auto", padding: "14px 16px", position: "relative", zIndex: 1 }}>
+      <div style={{ maxWidth: 1600, margin: "0 auto", padding: "18px 20px", position: "relative", zIndex: 1 }}>
         {tab === "build" && (
-          <div style={{ display: "grid", gridTemplateColumns: "305px 1fr", gap: 16 }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="build-layout" style={{ display: "grid", gridTemplateColumns: "320px minmax(0,1fr)", gap: 20 }}>
+            <div className="editor-sidebar" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <Box title="Guide Info" theme={theme}>
                 <div style={{ marginBottom: 10 }}>
                   <label style={LS}>Deck Name</label>
@@ -2938,7 +3843,7 @@ export default function App() {
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 8, padding: 5, borderRadius: 11, background: "rgba(0,0,0,0.18)", border: `1px solid ${theme.border}` }}>
                 {[
                   ["deck", "Deck Preview"],
                   ["matchups", "Sideboard Matchups"],
@@ -2948,7 +3853,9 @@ export default function App() {
                     onClick={() => setPanel(k)}
                     style={{
                       ...BS,
-                      fontSize: 10,
+                      fontSize: 11,
+                      flex: 1,
+                      padding: "9px 16px",
                       background: panel === k ? theme.gradient : "rgba(255,255,255,0.04)",
                       border: `1px solid ${panel === k ? theme.borderBright : "rgba(255,255,255,0.08)"}`,
                     }}
@@ -2966,17 +3873,89 @@ export default function App() {
 
               {panel === "matchups" && (
                 <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                    <h2 style={{ margin: 0, fontSize: 14, fontWeight: 900, letterSpacing: 2, color: "#fff" }}>Sideboard Matchups</h2>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 18,
+                      marginBottom: 16,
+                      padding: "16px 18px",
+                      borderRadius: 13,
+                      background: `linear-gradient(120deg,${theme.glow},rgba(255,255,255,0.02),rgba(0,0,0,0.18))`,
+                      border: `1px solid ${theme.borderBright}`,
+                    }}
+                  >
+                    <div>
+                      <h2 style={{ margin: 0, fontSize: 17, fontWeight: 900, letterSpacing: 2, color: "#fff" }}>Sideboard Matchups</h2>
+                      <div style={{ marginTop: 5, fontSize: 9.5, color: "#888", fontFamily: "'Crimson Text',serif" }}>
+                        Plan every swap before the match starts · {filteredMatchups.length === matchups.length ? matchups.length : `${filteredMatchups.length} of ${matchups.length}`} matchup{matchups.length === 1 ? "" : "s"}
+                      </div>
+                    </div>
                     {editing === null && (
                       <button
                         onClick={() => setEditing("new")}
-                        style={{ ...BS, background: theme.gradient, border: `1px solid ${theme.borderBright}` }}
+                        style={{ ...BS, padding: "10px 18px", background: theme.gradient, border: `1px solid ${theme.borderBright}`, boxShadow: `0 8px 22px ${theme.glow}` }}
                       >
                         + Add Matchup
                       </button>
                     )}
                   </div>
+
+                  {matchups.length > 0 && (
+                    <div
+                      className="matchup-tools"
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "minmax(240px,1fr) auto",
+                        gap: 10,
+                        alignItems: "center",
+                        marginBottom: 14,
+                        padding: 10,
+                        borderRadius: 12,
+                        background: "rgba(0,0,0,0.2)",
+                        border: `1px solid ${theme.border}`,
+                      }}
+                    >
+                      <input
+                        value={matchupQuery}
+                        onChange={(event) => setMatchupQuery(event.target.value)}
+                        placeholder="Search deck, Legend, notes or card..."
+                        aria-label="Search matchups"
+                        style={{
+                          ...IS,
+                          borderColor: theme.border,
+                          background: "rgba(255,255,255,0.035)",
+                          padding: "9px 12px",
+                        }}
+                      />
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                        {["All", ...MATCHUP_TYPES].map((filterType) => {
+                          const active = matchupTypeFilter === filterType;
+                          const count = filterType === "All" ? matchups.length : matchupCounts[filterType] || 0;
+                          const color = filterType === "All" ? theme.accent : MATCHUP_COLOR[filterType];
+
+                          return (
+                            <button
+                              key={filterType}
+                              onClick={() => setMatchupTypeFilter(filterType)}
+                              aria-pressed={active}
+                              style={{
+                                ...BS,
+                                padding: "7px 10px",
+                                fontSize: 8.5,
+                                color: active ? "#fff" : color,
+                                background: active ? `${color}25` : "rgba(255,255,255,0.025)",
+                                border: `1px solid ${active ? color : "rgba(255,255,255,0.08)"}`,
+                              }}
+                            >
+                              {filterType.replace(" Matchup", "")} · {count}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {(editing === "new" || typeof editing === "number") && (
                     <MatchupEditor
@@ -2985,6 +3964,7 @@ export default function App() {
                       onSave={saveMatchup}
                       onCancel={() => setEditing(null)}
                       initial={typeof editing === "number" ? matchups[editing] : null}
+                      currentDeckLegend={bgLegend}
                       theme={theme}
                     />
                   )}
@@ -3007,46 +3987,65 @@ export default function App() {
                     </div>
                   ) : matchups.length > 0 ? (
                     <div
+                      className="matchup-table-scroll"
                       style={{
                         background: theme.bgPanel,
                         border: `1px solid ${theme.border}`,
-                        borderRadius: 11,
-                        overflow: "hidden",
+                        borderRadius: 14,
+                        overflowX: "auto",
+                        overflowY: "hidden",
+                        boxShadow: "0 18px 48px rgba(0,0,0,0.22)",
                       }}
                     >
                       <div
+                        className="matchup-table-head"
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "260px 1fr 1fr",
+                          gridTemplateColumns: "320px 1fr 1fr",
                           borderBottom: `1px solid ${theme.borderBright}`,
                           background: `${theme.glow}`,
                         }}
                       >
-                        <div style={{ padding: "6px 11px", fontSize: 8.5, color: theme.accent, letterSpacing: 2 }}>MATCHUP</div>
-                        <div style={{ padding: "6px 11px", fontSize: 8.5, color: "#888", letterSpacing: 2 }}>OUT</div>
+                        <div style={{ padding: "9px 14px", fontSize: 9.5, color: theme.accent, letterSpacing: 2 }}>MATCHUP</div>
+                        <div style={{ padding: "9px 11px", fontSize: 9.5, color: "#ff8888", letterSpacing: 2 }}>TAKE OUT</div>
                         <div
                           style={{
-                            padding: "6px 11px",
-                            fontSize: 8.5,
+                            padding: "9px 11px",
+                            fontSize: 9.5,
                             color: "#6effa8",
                             letterSpacing: 2,
                             borderLeft: `1px solid ${theme.border}`,
                           }}
                         >
-                          IN
+                          BRING IN
                         </div>
                       </div>
 
-                      {matchups.map((m, i) => (
+                      {filteredMatchups.map(({ matchup: m, index: i }) => (
                         <MatchupRow
                           key={i}
                           m={m}
                           idx={i}
                           theme={theme}
+                          currentDeckLegend={bgLegend}
                           onEdit={setEditing}
                           onDelete={(idx) => setMatchups((ms) => ms.filter((_, j) => j !== idx))}
                         />
                       ))}
+                      {filteredMatchups.length === 0 && (
+                        <div style={{ padding: "34px 18px", textAlign: "center", color: "#777", fontSize: 10.5, letterSpacing: 0.4 }}>
+                          No matchups match these filters.
+                          <button
+                            onClick={() => {
+                              setMatchupQuery("");
+                              setMatchupTypeFilter("All");
+                            }}
+                            style={{ ...BS, marginLeft: 10, padding: "6px 9px", color: theme.accent, background: theme.glow, border: `1px solid ${theme.border}` }}
+                          >
+                            Clear filters
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : null}
                 </div>
@@ -3057,22 +4056,35 @@ export default function App() {
 
         {tab === "preview" && (
           <div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
+            <div
+              style={{
+                display: "flex",
+                gap: 10,
+                alignItems: "center",
+                marginBottom: 18,
+                flexWrap: "wrap",
+                padding: "12px 14px",
+                borderRadius: 12,
+                background: "rgba(0,0,0,0.18)",
+                border: `1px solid ${theme.border}`,
+              }}
+            >
               <button
                 onClick={() => window.print()}
                 style={{
                   ...BS,
-                  background: "rgba(255,255,255,0.06)",
+                  background: "rgba(255,255,255,0.07)",
                   border: `1px solid ${theme.borderBright}`,
                   color: "#fff",
+                  padding: "9px 15px",
                 }}
                 title="Print a clean A4 sideboard-only guide or save it as PDF"
               >
                 Print / Save PDF
               </button>
 
-              <span style={{ fontSize: 9, color: "#777", fontFamily: "'Cinzel',serif" }}>
-                A4 · sideboard guide only
+              <span style={{ fontSize: 9.5, color: "#888", fontFamily: "'Cinzel',serif", marginRight: "auto" }}>
+                Export a clean sideboard guide for sharing or printing
               </span>
 
               <button
@@ -3084,13 +4096,15 @@ export default function App() {
                   border: `1px solid ${theme.borderBright}`,
                   opacity: savingPng ? 0.65 : 1,
                   cursor: savingPng ? "wait" : "pointer",
+                  padding: "9px 17px",
+                  boxShadow: `0 8px 24px ${theme.glow}`,
                 }}
               >
                 {savingPng ? "Rendering PNG..." : "Save as PNG"}
               </button>
             </div>
 
-            <div style={{ overflowX: "auto", paddingBottom: 20 }}>
+            <div style={{ overflowX: "auto", padding: "6px 0 28px", display: "flex", justifyContent: "center" }}>
               <div ref={previewRef} style={{ width: "fit-content" }}>
                 <GuidePreview
                   deckName={deckName}
