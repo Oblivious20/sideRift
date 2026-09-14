@@ -7,7 +7,7 @@
 
 1. Navigate to the project directory:
    ```bash
-   cd sideapp
+   cd sideRift
    ```
 
 2. Install all dependencies:
