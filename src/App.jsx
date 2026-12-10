@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { toPng } from "html-to-image";
+import { getCodeFromDeck, getDeckFromCode } from "@piltoverarchive/riftbound-deck-codes";
 
 // Card data comes straight from the maintained Riftbound card-data snapshot,
 // and images go through wsrv.nl (a free image CDN that sends CORS headers,
@@ -55,12 +56,137 @@ function deduplicateCards(rawCards) {
   return [...seen.values()];
 }
 
+// Every printing (including alt arts) by card code, e.g. "OGN-007a".
+// Deck codes reference exact printings, so this map is built before dedupe.
+let cardByCode = new Map();
+
+function baseCardCode(publicCode) {
+  return String(publicCode || "").split("/")[0].trim().toUpperCase();
+}
+
 async function fetchCards() {
   const r = await fetch(CARD_DATA_URL);
   if (!r.ok) throw new Error(`Card database responded ${r.status}`);
   const data = await r.json();
   if (!Array.isArray(data)) throw new Error("Card database returned invalid data");
+
+  cardByCode = new Map();
+  for (const raw of data) {
+    const card = parseCard(raw);
+    for (const key of [raw.code, baseCardCode(raw.publicCode)]) {
+      const k = String(key || "").toUpperCase();
+      if (k && !cardByCode.has(k)) cardByCode.set(k, card);
+    }
+  }
+
   return { cards: deduplicateCards(data).map(parseCard) };
+}
+
+// ── DECK CODES (Piltover Archive format) ───────────────────────────────────
+const DECK_CODE_SECTIONS = [
+  ["legend", "Legend"],
+  ["champion", "Champion"],
+  ["mainDeck", "MainDeck"],
+  ["battlefields", "Battlefields"],
+  ["runes", "Runes"],
+  ["sideboard", "Sideboard"],
+];
+
+function deckSectionsToText(sections) {
+  return DECK_CODE_SECTIONS.filter(([key]) => sections[key]?.length)
+    .map(([key, label]) => [`${label}:`, ...sections[key].map((c) => `${c.count} ${c.name}`)].join("\n"))
+    .join("\n");
+}
+
+// Decodes a deck code into the app's text decklist format.
+// Returns { text, missing } where missing lists card codes we don't know.
+function deckTextFromCode(input) {
+  const code = String(input || "").replace(/\s+/g, "");
+  if (!code) throw new Error("Paste a deck code first.");
+
+  let deck;
+  try {
+    deck = getDeckFromCode(code);
+  } catch {
+    throw new Error("That doesn't look like a valid deck code.");
+  }
+
+  const sections = { legend: [], champion: [], mainDeck: [], battlefields: [], runes: [], sideboard: [] };
+  const missing = [];
+  const add = (section, name, count) => {
+    const existing = sections[section].find((c) => c.name === name);
+    if (existing) existing.count += count;
+    else sections[section].push({ name, count });
+  };
+  const resolve = (cardCode) => {
+    const card = cardByCode.get(String(cardCode || "").toUpperCase());
+    if (!card) missing.push(cardCode);
+    return card;
+  };
+
+  for (const { cardCode, count } of deck.mainDeck || []) {
+    const card = resolve(cardCode);
+    if (!card) continue;
+    if (card.type === "Legend") add("legend", getLegendFullName(card) || card.name, count);
+    else if (card.type === "Rune") add("runes", card.name, count);
+    else if (card.type === "Battlefield") add("battlefields", card.name, count);
+    else add("mainDeck", card.name, count);
+  }
+  for (const extra of deck.additionalLegends || []) {
+    const card = resolve(typeof extra === "string" ? extra : extra?.cardCode);
+    if (card) add("legend", getLegendFullName(card) || card.name, 1);
+  }
+  for (const { cardCode, count } of deck.sideboard || []) {
+    const card = resolve(cardCode);
+    if (card) add("sideboard", card.name, count);
+  }
+
+  // Chosen champion: use the one stored in the code, otherwise the first
+  // main-deck unit named after the Legend's character.
+  const chosen = deck.chosenChampion ? cardByCode.get(String(deck.chosenChampion).toUpperCase()) : null;
+  const legendCard = sections.legend[0] ? lookupCard(sections.legend[0].name, "Legend") : null;
+  const character = legendCard ? getLegendTitle(legendCard) : "";
+  const championName =
+    chosen?.name ||
+    sections.mainDeck.find((c) => character && normalizeName(c.name).startsWith(`${normalizeName(character)},`))?.name;
+  if (championName) add("champion", championName, 1);
+
+  if (!sections.mainDeck.length && !sections.legend.length) throw new Error("This deck code doesn't contain any known cards.");
+  return { text: deckSectionsToText(sections), missing };
+}
+
+// Encodes the current decklist as a Piltover Archive deck code.
+function deckCodeFromParsed(parsed) {
+  const missing = [];
+  const codeFor = (name, wantedType) => {
+    const card = lookupCard(name, wantedType);
+    const code = baseCardCode(card?.publicCode);
+    if (!code) missing.push(name);
+    return code;
+  };
+  const collect = (entries, wantedType, into) => {
+    for (const { name, count } of entries) {
+      const cardCode = codeFor(name, wantedType);
+      if (!cardCode) continue;
+      const existing = into.find((c) => c.cardCode === cardCode);
+      if (existing) existing.count += count;
+      else into.push({ cardCode, count });
+    }
+    return into;
+  };
+
+  const main = [];
+  collect(parsed.legend.slice(0, 1), "Legend", main);
+  collect(parsed.mainDeck, null, main);
+  collect(parsed.battlefields, "Battlefield", main);
+  collect(parsed.runes, "Rune", main);
+  const side = collect(parsed.sideboard, null, []);
+  const champion = parsed.champion[0] ? codeFor(parsed.champion[0].name) : undefined;
+  const extraLegends = parsed.legend.slice(1).map((l) => codeFor(l.name, "Legend")).filter(Boolean);
+
+  if (!main.length) throw new Error("Add some cards to your decklist first.");
+  const code = getCodeFromDeck(main, side, champion || undefined, extraLegends.length ? extraLegends : undefined);
+  return { code, missing };
 }
 
 // ── DESIGN TOKENS ──────────────────────────────────────────────────────────
@@ -118,9 +244,10 @@ const COLOR = {
   dangerText: "#fca5a5",
   info: "#60a5fa",
 
-  bg: "#09090b",
-  panel: "#111114",
-  panelRaised: "#18181c",
+  bg: "#0a0f18",
+  panel: "rgba(15,21,32,0.86)",
+  panelRaised: "#151c29",
+  gilt: "#d9b56a",
   surface: "rgba(255,255,255,0.04)",
   surfaceHover: "rgba(255,255,255,0.07)",
   borderSubtle: "rgba(255,255,255,0.08)",
@@ -129,7 +256,7 @@ const COLOR = {
   cardBg: "#141417",
   cardBorder: "rgba(255,255,255,0.1)",
   cardBorderStrong: "rgba(255,255,255,0.18)",
-  menuBg: "#18181c",
+  menuBg: "#131a26",
 };
 
 const SHADOW = {
@@ -194,8 +321,16 @@ function buildTheme(primaryRgb, secondaryRgb) {
     glow: rgba(mix, 0.12),
     // "gradient" is the fill for primary buttons and active tabs.
     gradient: `linear-gradient(180deg, ${toHex(lift(r1, 0.08), lift(g1, 0.08), lift(b1, 0.08))}, ${primary})`,
-    topbar: "rgba(9,9,11,0.72)",
-    backgroundGradient: `radial-gradient(1200px 520px at 50% -180px, ${rgba([r1, g1, b1], 0.16)}, transparent 70%), radial-gradient(900px 420px at 100% -120px, ${rgba([r2, g2, b2], 0.1)}, transparent 70%), ${COLOR.bg}`,
+    topbar: "rgba(10,15,24,0.74)",
+    // Midnight-blue base with a faint arcane teal and gilded glow, plus a
+    // soft tint from the deck's own domains.
+    backgroundGradient: [
+      `radial-gradient(1100px 500px at 50% -160px, ${rgba([r1, g1, b1], 0.13)}, transparent 70%)`,
+      `radial-gradient(800px 380px at 100% -80px, ${rgba([r2, g2, b2], 0.08)}, transparent 70%)`,
+      "radial-gradient(900px 600px at 0% 0%, rgba(40,120,150,0.10), transparent 65%)",
+      "radial-gradient(1000px 520px at 50% 115%, rgba(217,181,106,0.07), transparent 70%)",
+      `linear-gradient(180deg, #0c1320 0%, ${COLOR.bg} 55%, #080c14 100%)`,
+    ].join(", "),
     scrollThumb: "rgba(255,255,255,0.14)",
   };
 }
@@ -735,24 +870,75 @@ function Badge({ name, count, isOut }) {
   );
 }
 
-function RunePip({ domain }) {
-  const c = DOMAIN_COLORS[domain] || DOMAIN_COLORS.Colorless;
+// Official Riftbound domain symbols (from the League of Legends wiki,
+// RB_<domain>_icon.svg). Each is a colored disc with a white glyph.
+const RUNE_ICONS = {
+  Body: {
+    color: "#E87600",
+    glyph: [
+      "M16.5401 6.5332L15.5801 8.0101C16.4662 9.33933 17.3155 10.6686 18.2017 11.9978C17.3155 13.327 16.4662 14.6563 15.5801 15.9855L16.5401 17.4624L20.1217 11.9978L16.5401 6.5332Z",
+      "M5.79496 11.9978C6.68111 10.6686 7.53043 9.33933 8.41658 8.0101L7.45654 6.5332L3.875 11.9978L7.45654 17.4624L8.41658 15.9855C7.53043 14.6563 6.68111 13.327 5.79496 11.9978Z",
+      "M11.9978 5.34961L7.71484 11.9958L11.9978 18.6419L16.2809 11.9958L11.9978 5.34961ZM11.9978 15.6512L9.6348 11.9958L11.9978 8.34037V15.6142V15.6512Z",
+    ],
+  },
+  Calm: {
+    color: "#488C38",
+    glyph: [
+      "M18.6466 13.0337C18.6466 12.6275 18.5727 12.2214 18.4989 11.8521C18.4989 11.6675 18.4251 11.5198 18.3881 11.3352C17.0589 6.09213 12.0005 4.61523 12.0005 4.61523C11.2251 4.91062 10.2651 5.35369 9.34199 6.05523C6.7943 7.97523 5.87121 10.6337 5.57582 11.7414C5.50198 12.1475 5.42814 12.5537 5.35429 13.0337C5.02199 16.3198 7.90199 19.0522 11.2989 19.3845L10.7451 15.0645C10.7082 14.7322 10.5236 14.4368 10.2282 14.2891C9.08355 13.6614 8.34505 12.4429 8.34505 11.0768C8.34505 10.6706 8.41891 9.96907 8.93584 9.04599C10.0066 7.12599 12.0374 5.98137 12.0374 5.98137C12.9235 6.49829 14.1051 7.38448 14.9543 8.78756C15.3235 9.41525 15.7297 10.0799 15.7297 11.0399C15.7297 11.3722 15.7297 12.5168 14.9912 13.2552C14.6589 13.5875 14.4743 13.8829 13.8466 14.2522C13.5512 14.3999 13.3666 14.6952 13.3297 15.0275L12.7389 19.3476C16.0989 19.0153 18.942 16.2829 18.6835 12.9968L18.6466 13.0337ZM15.6559 11.5568C15.6559 11.5568 15.6559 11.5568 15.6559 11.5198V11.5568Z",
+      "M14.2159 11.0787C14.2159 9.86023 13.219 8.86328 12.0006 8.86328C10.7821 8.86328 9.78516 9.86023 9.78516 11.0787C9.78516 12.2971 10.7821 13.294 12.0006 13.294C13.219 13.294 14.2159 12.2971 14.2159 11.0787Z",
+    ],
+  },
+  Chaos: {
+    color: "#6A4094",
+    glyph: [
+      "M18.9776 15.6203L15.9129 17.6511C16.1714 17.1711 16.6884 16.1003 16.6514 14.6234C16.6145 13.1095 15.9868 12.0388 15.6914 11.5957C16.0606 11.7065 16.5038 11.928 16.9469 12.2234C18.4977 13.3311 18.8668 15.0665 18.9776 15.6203Z",
+      "M15.1019 14.5885C15.0281 17.0624 12.5173 19.3516 12.1112 19.7208C10.8927 19.1301 9.6741 18.5393 8.49256 17.9854C8.78795 17.9854 9.37881 17.9855 9.96958 17.6162C10.228 17.4686 10.4495 17.2839 10.5972 17.1362C10.228 17.2101 9.85875 17.2101 9.4526 17.2101C7.49568 17.2101 5.94493 16.3978 5.0957 15.807V12.4101C5.39109 12.6316 8.27105 15.0316 10.5972 15.0316C10.9295 15.0316 11.631 15.0316 12.3694 14.6624C14.8064 13.4439 13.0343 11.2285 13.0343 11.2285C13.4035 11.3762 14.3635 11.8562 14.8434 12.927C15.1758 13.6285 15.1387 14.2193 15.1387 14.5885H15.1019Z",
+      "M5.05859 8.38625L8.12327 6.35547C7.90173 6.76162 6.8678 8.60775 7.56934 10.7124C7.8278 11.4877 8.23402 12.0416 8.56633 12.4478C8.01248 12.2631 7.08934 11.8939 6.42473 11.1924C5.87088 10.5647 5.35401 9.67856 5.09555 8.38625H5.05859Z",
+      "M8.93465 9.38231C9.11927 6.79769 11.3346 4.73 11.9254 4.25C12.9962 4.76692 14.1039 5.28384 15.1747 5.80076L15.544 5.98539C14.7317 6.28077 13.9193 6.53922 13.1439 6.8346C13.9193 6.72383 15.2855 6.57617 16.9102 7.09309C17.7963 7.38848 18.4609 7.79463 18.9409 8.12693V11.5239C18.5347 11.1546 18.1286 10.7854 17.7593 10.4161C16.6147 9.60384 14.9902 8.90234 13.4763 8.90234C12.8487 8.90234 12.2577 9.01308 11.7039 9.27154C9.26696 10.49 11.0393 12.7054 11.0393 12.7054C11.0393 12.7054 9.96848 12.7054 9.37771 11.4869C8.93464 10.6746 8.89773 9.89925 8.93465 9.3454V9.38231Z",
+    ],
+  },
+  Fury: {
+    color: "#DF1620",
+    glyph: [
+      "M11.8158 9.71289C13.145 9.71289 14.2528 10.7836 14.2528 12.1498C14.2528 13.5159 13.182 14.5867 11.8158 14.5867C10.4497 14.5867 9.37891 13.5159 9.37891 12.1498C9.37891 10.7836 10.4497 9.71289 11.8158 9.71289Z",
+      "M11.6666 2.99393C11.5927 4.80316 11.482 6.6124 11.4081 8.42163C9.52505 8.64317 8.08508 10.2308 8.08508 12.1508C8.08508 12.5201 8.12197 12.8524 8.23274 13.1847L6.49738 14.1816C6.31277 13.7016 5.83276 12.2247 6.34969 10.4893C7.0143 8.31085 8.71276 7.31394 9.08199 7.0924L11.6666 2.95703V2.99393Z",
+      "M3.95117 16.8742C5.57579 16.0619 7.16347 15.2127 8.78809 14.4004C9.89578 15.9142 12.0004 16.3942 13.6989 15.4342C13.9942 15.2496 14.2896 15.0281 14.5112 14.8065L16.2466 15.8035C15.8773 16.2096 14.8065 17.3543 12.9973 17.7604C10.6342 18.2773 8.78809 17.1696 8.41886 16.9481L3.95117 16.8742Z",
+      "M19.8275 16.5779C18.3137 15.581 16.7998 14.6209 15.2491 13.624C16.0244 11.8886 15.3598 9.82091 13.6983 8.86091C13.4029 8.6763 13.0706 8.56556 12.7383 8.49172V6.46094C13.2552 6.53478 14.7321 6.8671 15.9875 8.19633C17.5383 9.85786 17.5383 11.8517 17.5383 12.2578C18.3137 13.6978 19.0521 15.1379 19.8275 16.5779Z",
+    ],
+  },
+  Mind: {
+    color: "#0F6FA6",
+    glyph: [
+      "M19.8281 12.0004L17.8711 10.4497C17.8711 10.4497 17.7234 10.2281 17.6865 10.1174C17.0958 8.16045 15.5819 6.60964 13.625 5.98195C13.4034 5.90811 13.1819 5.76045 12.9973 5.61276L11.705 3.95117L10.4865 5.53889C10.3019 5.72351 10.0435 5.8712 9.78504 5.94505C7.71735 6.53582 6.09272 8.16041 5.50195 10.1912C6.12965 9.04657 7.34812 8.30812 8.7512 8.30812C10.8927 8.30812 12.628 10.1174 12.4804 12.2958C12.3696 14.1789 10.8188 15.6927 8.93577 15.8035C7.45885 15.8774 6.16657 15.102 5.50195 13.9204C6.12965 15.9512 7.71731 17.5389 9.74808 18.1666C10.0065 18.2404 10.2281 18.3881 10.4127 18.5727L11.668 20.2343L13.0342 18.462C13.0342 18.462 13.4034 18.1666 13.625 18.0927C15.508 17.4281 17.0219 15.9143 17.6127 13.9943C17.6496 13.8835 17.7234 13.7727 17.7973 13.662L19.7912 12.1112L19.8281 12.0004Z",
+    ],
+  },
+  Order: {
+    color: "#D2B400",
+    glyph: [
+      "M13.4407 8.19319C13.4407 8.19319 14.1792 9.00548 14.1423 9.96548C14.1054 11.0363 13.2563 12.2178 11.9639 12.2547C10.6716 12.2178 9.8223 11.0363 9.78538 9.96548C9.78538 9.00548 10.3392 8.34088 10.4869 8.19319C8.1977 7.67627 5.90856 7.12239 3.65625 6.60547C4.28394 7.82393 4.91171 9.04239 5.57632 10.2978L6.27787 11.5531C6.27787 11.5531 6.53631 11.8855 6.72093 11.9224L10.3393 13.2885L8.75165 15.947C9.82242 17.0178 10.8932 18.0886 11.9639 19.1593C13.0347 18.0886 14.1055 17.0178 15.1762 15.947L13.5886 13.2885L17.207 11.9224C17.3916 11.8486 17.5762 11.7008 17.65 11.5531L18.3516 10.2978C18.9793 9.07931 19.607 7.86085 20.2716 6.60547C17.9824 7.12239 15.693 7.67627 13.4407 8.19319ZM11.9639 17.0916L10.7085 15.8732L11.8531 13.9162L11.9639 13.7686L12.0746 13.9162L13.2192 15.8732L11.9639 17.0916Z",
+    ],
+  },
+};
+const RUNE_DISC = "M12 24C18.6274 24 24 18.6274 24 12C24 5.37258 18.6274 0 12 0C5.37258 0 0 5.37258 0 12C0 18.6274 5.37258 24 12 24Z";
+
+function RuneIcon({ domain, size = 18, title }) {
+  const icon = RUNE_ICONS[domain];
+  if (!icon) {
+    return (
+      <span
+        title={title}
+        style={{ display: "inline-block", width: size, height: size, borderRadius: "50%", background: "#71717a", flexShrink: 0 }}
+      />
+    );
+  }
   return (
-    <div
-      style={{
-        width: 16,
-        height: 16,
-        borderRadius: "50%",
-        background: c.bg,
-        border: `1.5px solid ${c.border}`,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-      }}
-    >
-      <div style={{ width: 7, height: 7, borderRadius: "50%", background: c.border, opacity: 0.95 }} />
-    </div>
+    <svg width={size} height={size} viewBox="0 0 24 24" role={title ? "img" : undefined} aria-label={title} aria-hidden={title ? undefined : true} style={{ flexShrink: 0, display: "block" }}>
+      {title && <title>{title}</title>}
+      <path d={RUNE_DISC} fill={icon.color} />
+      {icon.glyph.map((d, i) => (
+        <path key={i} d={d} fill="#fff" />
+      ))}
+    </svg>
   );
 }
 
@@ -766,7 +952,7 @@ function RuneRow({ name, count }) {
         {Array(Math.min(count, 12))
           .fill(0)
           .map((_, i) => (
-            <RunePip key={i} domain={domain} />
+            <RuneIcon key={i} domain={domain} size={18} />
           ))}
       </div>
       <span style={{ fontSize: FONT.md, color: c.text, fontFamily: FONT_FAMILY.display, fontWeight: 700 }}>
@@ -2219,20 +2405,10 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
             <div style={{ display: "flex", justifyContent: "center", gap: SPACE.xs, marginBottom: SPACE.md }}>
               {runes.map((r) => {
                 const dom = r.name.replace(/\s*rune\s*/i, "").trim();
-                const c = DOMAIN_COLORS[dom] || DOMAIN_COLORS.Colorless;
                 return Array(Math.min(r.count, 12))
                   .fill(0)
                   .map((_, i) => (
-                    <div
-                      key={`${r.name}-${i}`}
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: "50%",
-                        background: c.border,
-                        opacity: 0.85,
-                      }}
-                    />
+                    <RuneIcon key={`${r.name}-${i}`} domain={dom} size={14} />
                   ));
               })}
             </div>
@@ -3588,35 +3764,283 @@ function ViewTabs({ tab, setTab, theme }) {
   );
 }
 
-function RunePills({ runes }) {
-  if (!runes.length) return null;
+// ── DECK IMPORT ────────────────────────────────────────────────────────────
+function DeckImportDialog({ initialMode = "code", deckText, ready, onApply, onClose, theme }) {
+  const T = theme || {};
+  const [mode, setMode] = useState(initialMode);
+  const [code, setCode] = useState("");
+  const [text, setText] = useState(deckText);
+  const [error, setError] = useState("");
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, [mode]);
+
+  useEffect(() => {
+    const onKey = (event) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const importCode = () => {
+    setError("");
+    if (!ready) {
+      setError("Card data is still loading — try again in a moment.");
+      return;
+    }
+    try {
+      const { text: decoded, missing } = deckTextFromCode(code);
+      onApply(
+        decoded,
+        missing.length ? `Deck imported — ${missing.length} unknown card${missing.length === 1 ? "" : "s"} skipped` : "Deck imported"
+      );
+    } catch (err) {
+      setError(err.message || String(err));
+    }
+  };
+
+  const applyText = () => {
+    const sections = parseDecklist(text);
+    if (!Object.values(sections).some((list) => list.length)) {
+      setError("No cards found. Use section headers like “MainDeck:” and lines like “3 Defy”.");
+      return;
+    }
+    onApply(text, "Decklist updated");
+  };
+
+  const tabStyle = (active) => ({
+    ...BS,
+    flex: 1,
+    padding: `${SPACE.sm}px ${SPACE.lg}px`,
+    background: active ? "rgba(255,255,255,0.1)" : "transparent",
+    boxShadow: active ? "0 1px 2px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.06)" : "none",
+    color: active ? COLOR.text : COLOR.textMuted,
+  });
+
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: SPACE.xs }}>
-      {runes.map((r) => {
-        const domain = r.name.replace(/\s*rune\s*/i, "").trim();
-        const c = DOMAIN_COLORS[domain] || DOMAIN_COLORS.Colorless;
-        return (
-          <div
-            key={r.name}
-            title={`${r.count}× ${r.name}`}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: SPACE.xs,
-              background: COLOR.surface,
-              border: `1px solid ${COLOR.borderSubtle}`,
-              borderRadius: RADIUS.pill,
-              padding: `3px ${SPACE.md}px 3px ${SPACE.sm}px`,
-            }}
-          >
-            <div style={{ width: 8, height: 8, borderRadius: "50%", background: c.border }} />
-            <span style={{ fontSize: FONT.xs, color: COLOR.textSoft, fontWeight: 500, fontFamily: FONT_FAMILY.display }}>
-              {r.count} {domain}
-            </span>
+    <div
+      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 100,
+        display: "grid",
+        placeItems: "center",
+        padding: SPACE.xl,
+        background: "rgba(4,7,12,0.7)",
+        backdropFilter: "blur(4px)",
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="deck-import-title"
+        style={{
+          width: "min(560px, 100%)",
+          maxHeight: "calc(100vh - 48px)",
+          display: "flex",
+          flexDirection: "column",
+          background: COLOR.menuBg,
+          border: `1px solid ${COLOR.borderStrong}`,
+          borderRadius: RADIUS.xl,
+          boxShadow: "0 24px 64px rgba(0,0,0,0.6)",
+          padding: SPACE.xxl,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: SPACE.lg, marginBottom: SPACE.lg }}>
+          <div>
+            <h2 id="deck-import-title" style={{ margin: 0, fontSize: FONT.xl, fontWeight: 700, color: COLOR.text }}>
+              Import deck
+            </h2>
+            <div style={{ marginTop: SPACE.xs, fontSize: FONT.sm, color: COLOR.textSubtle }}>
+              Replaces your current decklist. Matchups are kept.
+            </div>
           </div>
-        );
-      })}
+          <button onClick={onClose} aria-label="Close" style={{ ...BS, padding: `${SPACE.xs}px ${SPACE.md}px`, background: "transparent", color: COLOR.textMuted, fontSize: FONT.lg }}>
+            ✕
+          </button>
+        </div>
+
+        <div role="tablist" style={{ display: "flex", gap: SPACE.xxs, padding: SPACE.xxs, marginBottom: SPACE.lg, borderRadius: RADIUS.md + 2, background: "rgba(255,255,255,0.04)", border: `1px solid ${COLOR.borderSubtle}` }}>
+          <button role="tab" aria-selected={mode === "code"} onClick={() => { setMode("code"); setError(""); }} style={tabStyle(mode === "code")}>
+            Deck code
+          </button>
+          <button role="tab" aria-selected={mode === "text"} onClick={() => { setMode("text"); setError(""); }} style={tabStyle(mode === "text")}>
+            Text list
+          </button>
+        </div>
+
+        {mode === "code" ? (
+          <>
+            <label style={LS} htmlFor="deck-code-input">Deck code</label>
+            <textarea
+              id="deck-code-input"
+              ref={inputRef}
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  importCode();
+                }
+              }}
+              rows={4}
+              spellCheck={false}
+              placeholder="e.g. CIAAAAAAAAAQCAAAA4AACAIAABMQ…"
+              style={{ ...IS, resize: "none", fontFamily: FONT_FAMILY.mono, fontSize: FONT.sm, wordBreak: "break-all" }}
+            />
+            <div style={{ marginTop: SPACE.sm, fontSize: FONT.sm, color: COLOR.textSubtle, lineHeight: 1.5 }}>
+              On{" "}
+              <a href="https://piltoverarchive.com/decks" target="_blank" rel="noreferrer" style={{ color: T.accent || COLOR.gold }}>
+                Piltover Archive
+              </a>
+              , open a deck and copy its deck code, then paste it here. Codes from other apps that use the same format work too.
+            </div>
+          </>
+        ) : (
+          <>
+            <label style={LS} htmlFor="deck-text-input">Decklist</label>
+            <textarea
+              id="deck-text-input"
+              ref={inputRef}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              rows={16}
+              spellCheck={false}
+              style={{ ...IS, resize: "vertical", fontFamily: FONT_FAMILY.mono, fontSize: FONT.sm + 1, lineHeight: 1.6, minHeight: 200 }}
+            />
+            <div style={{ marginTop: SPACE.sm, fontSize: FONT.sm, color: COLOR.textSubtle, lineHeight: 1.5 }}>
+              One card per line (“3 Defy”) under the headers Legend, Champion, MainDeck, Battlefields, Runes and Sideboard.
+            </div>
+          </>
+        )}
+
+        {error && (
+          <div role="alert" style={{ marginTop: SPACE.md, padding: `${SPACE.sm}px ${SPACE.md}px`, borderRadius: RADIUS.md, background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.3)", color: COLOR.dangerText, fontSize: FONT.sm }}>
+            {error}
+          </div>
+        )}
+
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: SPACE.sm, marginTop: SPACE.xl }}>
+          <button onClick={onClose} style={{ ...BS, background: COLOR.surface, border: `1px solid ${COLOR.borderStrong}` }}>
+            Cancel
+          </button>
+          <button
+            onClick={mode === "code" ? importCode : applyText}
+            style={{ ...BS, background: T.gradient, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)" }}
+          >
+            {mode === "code" ? "Import deck" : "Apply list"}
+          </button>
+        </div>
+      </div>
     </div>
+  );
+}
+
+function DeckSummary({ parsed, ready, onImport, onEditText, onCopyCode, theme }) {
+  const T = theme || {};
+  const sum = (list) => list.reduce((total, card) => total + card.count, 0);
+  const legendEntry = parsed.legend[0];
+  const legendCard = ready && legendEntry ? lookupCard(legendEntry.name, "Legend") : null;
+  const stats = [
+    ["Main", sum(parsed.mainDeck)],
+    ["Side", sum(parsed.sideboard)],
+    ["Fields", sum(parsed.battlefields)],
+    ["Runes", sum(parsed.runes)],
+  ];
+
+  return (
+    <div>
+      {legendEntry ? (
+        <div style={{ display: "flex", alignItems: "center", gap: SPACE.lg, marginBottom: SPACE.lg }}>
+          <CardImage name={legendEntry.name} wantedType="Legend" w={46} h={64} radius={RADIUS.sm} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: FONT.base, fontWeight: 600, color: COLOR.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {legendCard ? getLegendTitle(legendCard) : legendEntry.name.split(",")[0]}
+            </div>
+            <div style={{ fontSize: FONT.sm, color: COLOR.textSubtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {legendCard ? getLegendSubtitle(legendCard) : legendEntry.name.split(",").slice(1).join(",").trim()}
+            </div>
+            {parsed.runes.length > 0 && (
+              <div style={{ display: "flex", gap: SPACE.xs, marginTop: SPACE.sm }}>
+                {parsed.runes.map((r) => {
+                  const domain = r.name.replace(/\s*rune\s*/i, "").trim();
+                  return (
+                    <span key={r.name} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: FONT.xs, color: COLOR.textMuted }}>
+                      <RuneIcon domain={domain} size={14} title={r.name} />
+                      {r.count}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div style={{ marginBottom: SPACE.lg, fontSize: FONT.sm, color: COLOR.textSubtle }}>No deck yet. Import one to get started.</div>
+      )}
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: SPACE.xs, marginBottom: SPACE.lg }}>
+        {stats.map(([label, value]) => (
+          <div key={label} style={{ padding: `${SPACE.sm}px ${SPACE.sm}px`, borderRadius: RADIUS.md, background: COLOR.surface, border: `1px solid ${COLOR.borderFaint}` }}>
+            <div style={{ fontSize: FONT.xxs, color: COLOR.textSubtle }}>{label}</div>
+            <div style={{ fontSize: FONT.base, fontWeight: 700, color: COLOR.text, fontVariantNumeric: "tabular-nums" }}>{value}</div>
+          </div>
+        ))}
+      </div>
+
+      <button onClick={onImport} style={{ ...BS, width: "100%", background: T.gradient, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)" }}>
+        Import deck
+      </button>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: SPACE.sm, marginTop: SPACE.sm }}>
+        <button onClick={onEditText} style={{ ...BS, fontSize: FONT.sm, background: COLOR.surface, border: `1px solid ${COLOR.borderSubtle}` }}>
+          Edit as text
+        </button>
+        <button onClick={onCopyCode} disabled={!ready} style={{ ...BS, fontSize: FONT.sm, background: COLOR.surface, border: `1px solid ${COLOR.borderSubtle}` }}>
+          Copy deck code
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Faint gilded arcane circle behind the app — decoration only.
+function RiftSigil() {
+  const ticks = Array.from({ length: 48 }, (_, i) => i * 7.5);
+  const hex = Array.from({ length: 6 }, (_, i) => {
+    const a = (Math.PI / 3) * i - Math.PI / 2;
+    return `${500 + 300 * Math.cos(a)},${500 + 300 * Math.sin(a)}`;
+  }).join(" ");
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 1000 1000"
+      style={{
+        position: "fixed",
+        top: -260,
+        left: "50%",
+        width: 1100,
+        height: 1100,
+        transform: "translateX(-50%)",
+        pointerEvents: "none",
+        zIndex: 0,
+        opacity: 0.075,
+      }}
+    >
+      <g fill="none" stroke={COLOR.gilt} strokeWidth="1.5">
+        <circle cx="500" cy="500" r="480" />
+        <circle cx="500" cy="500" r="462" strokeWidth="0.75" />
+        <circle cx="500" cy="500" r="380" strokeDasharray="2 10" />
+        <circle cx="500" cy="500" r="300" strokeWidth="0.75" />
+        <circle cx="500" cy="500" r="150" />
+        <polygon points={hex} />
+        <polygon points={hex} transform="rotate(30 500 500)" strokeWidth="0.75" />
+        {ticks.map((deg) => (
+          <line key={deg} x1="500" y1="20" x2="500" y2={deg % 30 === 0 ? 58 : 38} transform={`rotate(${deg} 500 500)`} />
+        ))}
+      </g>
+    </svg>
   );
 }
 
@@ -3640,6 +4064,7 @@ export default function App() {
   const importRef = useRef(null);
 
   const parsed = useMemo(() => parseDecklist(deckText), [deckText]);
+  const [importMode, setImportMode] = useState(null); // null | "code" | "text"
   const theme = useMemo(() => deriveTheme(parsed.runes), [parsed.runes]);
   const legendCard = parsed.legend[0];
   const bgLegend = legendCard ? lookupCard(legendCard.name, "Legend") : null;
@@ -3772,6 +4197,22 @@ export default function App() {
   const notify = (message) => {
     setSaveStatus(message);
     setFlash(message);
+  };
+
+  const applyImportedDeck = (text, message) => {
+    setDeckText(text);
+    setImportMode(null);
+    setFlash(message);
+  };
+
+  const copyDeckCode = async () => {
+    try {
+      const { code, missing } = deckCodeFromParsed(parsed);
+      await navigator.clipboard.writeText(code);
+      setFlash(missing.length ? `Deck code copied — ${missing.length} card${missing.length === 1 ? "" : "s"} not found` : "Deck code copied");
+    } catch (err) {
+      setFlash(err?.message || "Could not create a deck code");
+    }
   };
 
   const saveStateNow = () => {
@@ -4250,6 +4691,19 @@ export default function App() {
         parsed={parsed}
       />
 
+      <RiftSigil />
+
+      {importMode && (
+        <DeckImportDialog
+          initialMode={importMode}
+          deckText={deckText}
+          ready={ready}
+          theme={theme}
+          onApply={applyImportedDeck}
+          onClose={() => setImportMode(null)}
+        />
+      )}
+
       {bgLegend?.imageUrl && (
         <img
           src={proxiedImageUrl(bgLegend.imageUrl)}
@@ -4287,35 +4741,27 @@ export default function App() {
           gap: SPACE.lg,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: SPACE.md, whiteSpace: "nowrap" }}>
-          <div
-            aria-hidden="true"
-            style={{
-              width: 30,
-              height: 30,
-              borderRadius: RADIUS.md,
-              display: "grid",
-              placeItems: "center",
-              background: theme.gradient,
-              boxShadow: `0 0 0 1px ${theme.borderBright}, 0 4px 14px ${theme.glow}`,
-              fontFamily: FONT_FAMILY.brand,
-              fontWeight: 700,
-              fontSize: FONT.lg,
-              color: COLOR.text,
-            }}
-          >
-            R
-          </div>
-          <div style={{ lineHeight: 1.15 }}>
-            <div style={{ fontWeight: 700, fontSize: FONT.base, color: COLOR.text, letterSpacing: -0.1 }}>Riftbound</div>
-            <div style={{ fontSize: FONT.xs, color: COLOR.textSubtle, fontWeight: 500 }}>Sideboard guide builder</div>
-          </div>
+        <div
+          style={{
+            fontFamily: FONT_FAMILY.brand,
+            fontWeight: 900,
+            fontSize: 26,
+            lineHeight: 1,
+            letterSpacing: 1,
+            whiteSpace: "nowrap",
+            background: "linear-gradient(180deg,#fff4d6 0%,#e8c77a 45%,#b8893a 100%)",
+            WebkitBackgroundClip: "text",
+            backgroundClip: "text",
+            color: "transparent",
+            filter: "drop-shadow(0 1px 0 rgba(0,0,0,0.6)) drop-shadow(0 0 14px rgba(232,199,122,0.18))",
+          }}
+        >
+          SideRift
         </div>
 
         <ViewTabs tab={tab} setTab={setTab} theme={theme} />
 
         <div className="topbar-actions" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: SPACE.lg }}>
-          <RunePills runes={parsed.runes} />
           {flash && (
             <span role="status" style={{ fontSize: FONT.xs, color: theme.accent }}>
               {flash}
@@ -4382,26 +4828,13 @@ export default function App() {
               </Box>
 
               <Box title="Decklist" theme={theme}>
-                <div style={{ fontSize: FONT.xs, color: COLOR.textFaint, marginBottom: SPACE.md, lineHeight: 1.8 }}>
-                  <span style={{ color: COLOR.gold }}>Legend:</span>{" · "}
-                  <span style={{ color: COLOR.champion }}>Champion:</span>{" · "}
-                  <span style={{ color: COLOR.textMuted }}>MainDeck:</span>
-                  <br />
-                  <span style={{ color: COLOR.battlefield }}>Battlefields:</span>{" · "}
-                  <span style={{ color: COLOR.rune }}>Runes:</span>{" · "}
-                  <span style={{ color: COLOR.in }}>Sideboard:</span>
-                </div>
-                <textarea
-                  value={deckText}
-                  onChange={(e) => setDeckText(e.target.value)}
-                  rows={30}
-                  style={{
-                    ...IS,
-                    resize: "vertical",
-                    fontFamily: FONT_FAMILY.mono,
-                    fontSize: FONT.sm + 1,
-                    lineHeight: 1.6,
-                  }}
+                <DeckSummary
+                  parsed={parsed}
+                  ready={ready}
+                  theme={theme}
+                  onImport={() => setImportMode("code")}
+                  onEditText={() => setImportMode("text")}
+                  onCopyCode={copyDeckCode}
                 />
               </Box>
             </div>
