@@ -2831,7 +2831,6 @@ const DECK_SECTION_ORDER = Object.keys(DECK_SECTION_HEADERS);
 const DECK_LIMITS = { mainDeck: 40, sideboard: 8, runes: 12, battlefields: 3 };
 const MAX_COPIES = 3;
 const LIBRARY_DOMAINS = ["Fury", "Calm", "Mind", "Body", "Chaos", "Order", "Colorless"];
-const LIBRARY_TYPES = ["Unit", "Spell", "Gear", "Legend", "Battlefield", "Rune"];
 const LIBRARY_RARITIES = ["Common", "Uncommon", "Rare", "Epic", "Showcase"];
 const LIBRARY_PAGE = 60;
 const LIB_BTN = {
@@ -3112,12 +3111,128 @@ function LibraryCardTile({ card, count, section, canAdd, addTitle, onAdd, onRemo
   );
 }
 
+// First step of building a deck: pick the Legend, which decides the
+// domains the rest of the deck can use.
+function LegendPicker({ current, onPick, onCancel, theme }) {
+  const T = theme || {};
+  const [query, setQuery] = useState("");
+  const [domain, setDomain] = useState(null);
+
+  const list = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return legendsArr.filter((legend) => {
+      if (domain && !legend.domain.includes(domain)) return false;
+      if (!q) return true;
+      return `${getLegendFullName(legend)} ${legend.domain.join(" ")}`.toLowerCase().includes(q);
+    });
+  }, [query, domain]);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: SPACE.lg }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: SPACE.lg, flexWrap: "wrap" }}>
+        <div>
+          <div style={{ fontSize: FONT.xs, fontWeight: 600, color: T.accent || COLOR.gold, textTransform: "uppercase", letterSpacing: 0.5 }}>Step 1 of 2</div>
+          <h2 style={{ margin: `${SPACE.xs}px 0 0`, fontSize: FONT.xl + 4, fontWeight: 700, letterSpacing: -0.3, color: COLOR.text }}>Choose your Legend</h2>
+          <div style={{ marginTop: SPACE.xs, fontSize: FONT.sm, color: COLOR.textSubtle }}>
+            Your Legend decides your two domains. The card library then only shows cards you can play.
+          </div>
+        </div>
+        {onCancel && (
+          <button onClick={onCancel} style={{ ...BS, background: COLOR.surface, border: `1px solid ${COLOR.borderStrong}` }}>
+            Keep current Legend
+          </button>
+        )}
+      </div>
+
+      <div style={{ display: "flex", gap: SPACE.md, flexWrap: "wrap", alignItems: "center" }}>
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search Legends…"
+          aria-label="Search Legends"
+          autoFocus
+          style={{ ...IS, flex: "1 1 220px" }}
+        />
+        <div style={{ display: "flex", gap: SPACE.xs, flexWrap: "wrap" }}>
+          {LIBRARY_DOMAINS.filter((d) => d !== "Colorless").map((d) => (
+            <button
+              key={d}
+              onClick={() => setDomain(domain === d ? null : d)}
+              aria-pressed={domain === d}
+              title={d}
+              style={{
+                ...BS,
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                padding: `${SPACE.xs}px ${SPACE.md}px ${SPACE.xs}px ${SPACE.xs}px`,
+                borderRadius: RADIUS.pill,
+                fontSize: FONT.sm,
+                background: domain === d ? COLOR.surfaceHover : "transparent",
+                border: `1px solid ${domain === d ? COLOR.borderStrong : COLOR.borderSubtle}`,
+                color: domain === d ? COLOR.text : COLOR.textMuted,
+              }}
+            >
+              <RuneIcon domain={d} size={18} />
+              {d}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: SPACE.lg }}>
+        {list.map((legend) => {
+          const isCurrent = current && String(current.id) === String(legend.id);
+          return (
+            <button
+              key={legend.id}
+              onClick={() => onPick(legend)}
+              title={`${getLegendFullName(legend)} · ${legend.domain.join(" / ")}`}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: SPACE.sm,
+                padding: SPACE.md,
+                borderRadius: RADIUS.lg,
+                cursor: "pointer",
+                textAlign: "center",
+                fontFamily: FONT_FAMILY.display,
+                background: isCurrent ? T.glow || COLOR.surfaceHover : COLOR.surface,
+                border: `1px solid ${isCurrent ? T.borderBright || COLOR.borderStrong : COLOR.borderFaint}`,
+              }}
+            >
+              <CardImage imageUrl={legend.imageUrl} label={getLegendTitle(legend)} w={126} h={176} radius={RADIUS.md} />
+              <div style={{ fontSize: FONT.md, fontWeight: 600, color: COLOR.text, lineHeight: 1.2 }}>{getLegendTitle(legend)}</div>
+              <div style={{ fontSize: FONT.xs, color: COLOR.textSubtle, lineHeight: 1.2, minHeight: 14 }}>{getLegendSubtitle(legend)}</div>
+              <div style={{ display: "flex", gap: SPACE.xs }}>
+                {legend.domain.map((d) => (
+                  <RuneIcon key={d} domain={d} size={18} title={d} />
+                ))}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      {list.length === 0 && <div style={{ padding: 30, textAlign: "center", color: COLOR.textSubtle }}>No Legends match.</div>}
+    </div>
+  );
+}
+
+const LIBRARY_VIEWS = [
+  ["cards", "Main deck & sideboard", ["Unit", "Spell", "Gear"]],
+  ["battlefields", "Battlefields", ["Battlefield"]],
+  ["runes", "Runes", ["Rune"]],
+];
+
 function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
   const T = theme || {};
   const [query, setQuery] = useState("");
   const [types, setTypes] = useState([]);
   const [domains, setDomains] = useState([]);
-  const [fitsLegend, setFitsLegend] = useState(false);
+  const [fitsLegend, setFitsLegend] = useState(true);
+  const [view, setView] = useState("cards");
+  const [pickingLegend, setPickingLegend] = useState(false);
   const [energy, setEnergy] = useState("Any");
   const [rarity, setRarity] = useState("Any");
   const [set, setSet] = useState("Any");
@@ -3133,6 +3248,13 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
   }, [ready]);
 
   const legendDomains = legend?.domain?.length ? [...legend.domain, "Colorless"] : null;
+  const viewTypes = LIBRARY_VIEWS.find(([key]) => key === view)[2];
+
+  // A new Legend (picked or imported) always starts filtered to its domains.
+  useEffect(() => {
+    setFitsLegend(true);
+    setDomains([]);
+  }, [legend?.id]);
 
   const counts = useMemo(() => {
     const result = {};
@@ -3157,6 +3279,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = allCardsArr.filter((c) => {
+      if (!viewTypes.includes(c.type)) return false;
       if (types.length && !types.includes(c.type)) return false;
       if (domains.length && !c.domain.some((d) => domains.includes(d))) return false;
       if (fitsLegend && legendDomains && c.type !== "Legend" && !c.domain.every((d) => legendDomains.includes(d))) return false;
@@ -3184,9 +3307,9 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
       name: (a, b) => deckNameOf(a).localeCompare(deckNameOf(b)),
     };
     return list.sort(sorters[sort]);
-  }, [ready, query, types, domains, fitsLegend, legendDomains?.join(), energy, rarity, set, sort, onlyInDeck, counts]);
+  }, [ready, view, query, types, domains, fitsLegend, legendDomains?.join(), energy, rarity, set, sort, onlyInDeck, counts]);
 
-  useEffect(() => setLimit(LIBRARY_PAGE), [query, types, domains, fitsLegend, energy, rarity, set, sort, onlyInDeck]);
+  useEffect(() => setLimit(LIBRARY_PAGE), [view, query, types, domains, fitsLegend, energy, rarity, set, sort, onlyInDeck]);
 
   const toggle = (list, setList, value) =>
     setList(list.includes(value) ? list.filter((v) => v !== value) : [...list, value]);
@@ -3195,7 +3318,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
     setQuery("");
     setTypes([]);
     setDomains([]);
-    setFitsLegend(false);
+    setFitsLegend(true);
     setEnergy("Any");
     setRarity("Any");
     setSet("Any");
@@ -3242,9 +3365,10 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
     setDeckText((text) => adjustDeckText(text, "champion", card.name, 1, { replace: true }));
   };
 
-  const startNewDeck = () => {
-    if (!window.confirm("Start a new empty decklist? Your current decklist text will be replaced.")) return;
-    setDeckText(EMPTY_DECK_TEXT);
+  const pickLegend = (card) => {
+    setDeckText((text) => adjustDeckText(text, "legend", deckNameOf(card), 1, { replace: true }));
+    setPickingLegend(false);
+    setView("cards");
   };
 
   const meter = (label, value, max) => (
@@ -3272,27 +3396,85 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
     return <div style={{ padding: 30, textAlign: "center", color: COLOR.textSubtle, fontSize: FONT.md }}>Loading card library…</div>;
   }
 
+  if (!parsed.legend.length || pickingLegend) {
+    return (
+      <LegendPicker
+        current={legend}
+        onPick={pickLegend}
+        onCancel={parsed.legend.length ? () => setPickingLegend(false) : null}
+        theme={T}
+      />
+    );
+  }
+
+  const domainChoices = fitsLegend && legendDomains ? legendDomains : LIBRARY_DOMAINS;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: SPACE.lg }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: SPACE.lg, flexWrap: "wrap" }}>
         <div>
-          <h2 style={{ margin: 0, fontSize: FONT.xl, fontWeight: 700, letterSpacing: 0.5, color: COLOR.text }}>Card Library</h2>
+          <h2 style={{ margin: 0, fontSize: FONT.xl, fontWeight: 700, letterSpacing: -0.2, color: COLOR.text }}>Card library</h2>
           <div style={{ marginTop: SPACE.xs, fontSize: FONT.sm, color: COLOR.textSubtle, fontFamily: FONT_FAMILY.body }}>
             Click a card to add it to your decklist · {filtered.length} of {allCardsArr.length} cards
           </div>
         </div>
         <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap", alignItems: "center" }}>
-          <div style={{ fontSize: FONT.xs, color: COLOR.textMuted, fontFamily: FONT_FAMILY.display, padding: `${SPACE.sm}px ${SPACE.md}px`, borderRadius: RADIUS.md, background: "rgba(0,0,0,0.25)", border: `1px solid ${COLOR.borderSubtle}` }}>
-            Legend <strong style={{ color: COLOR.gold }}>{parsed.legend[0]?.name || "none"}</strong>
-          </div>
+          <button
+            onClick={() => setPickingLegend(true)}
+            title="Change Legend"
+            style={{ ...BS, display: "flex", alignItems: "center", gap: SPACE.sm, padding: `${SPACE.xs}px ${SPACE.md}px`, fontSize: FONT.xs, fontWeight: 500, color: COLOR.textMuted, background: COLOR.surface, border: `1px solid ${COLOR.borderSubtle}` }}
+          >
+            {(legend?.domain || []).map((d) => (
+              <RuneIcon key={d} domain={d} size={16} title={d} />
+            ))}
+            <strong style={{ color: COLOR.text }}>{legend ? getLegendTitle(legend) : parsed.legend[0]?.name}</strong>
+            <span style={{ color: COLOR.textSubtle }}>· Change</span>
+          </button>
           {meter("Main", totals.mainDeck, DECK_LIMITS.mainDeck)}
           {meter("Runes", totals.runes, DECK_LIMITS.runes)}
           {meter("Battlefields", totals.battlefields, DECK_LIMITS.battlefields)}
           {meter("Side", totals.sideboard, DECK_LIMITS.sideboard)}
-          <button onClick={startNewDeck} style={{ ...BS, padding: `${SPACE.sm}px ${SPACE.md}px`, fontSize: FONT.xs, background: COLOR.surface, border: "1px solid rgba(255,255,255,0.1)" }}>
-            New deck
-          </button>
         </div>
+      </div>
+
+      <div role="tablist" aria-label="Card types" style={{ display: "flex", gap: SPACE.xs, borderBottom: `1px solid ${COLOR.borderSubtle}` }}>
+        {LIBRARY_VIEWS.map(([key, label]) => {
+          const active = view === key;
+          const meta =
+            key === "cards"
+              ? `${totals.mainDeck}/${DECK_LIMITS.mainDeck}`
+              : key === "battlefields"
+                ? `${totals.battlefields}/${DECK_LIMITS.battlefields}`
+                : `${totals.runes}/${DECK_LIMITS.runes}`;
+          return (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                setView(key);
+                setTypes([]);
+                setDomains([]);
+                setEnergy("Any");
+              }}
+              style={{
+                ...BS,
+                display: "flex",
+                alignItems: "center",
+                gap: SPACE.sm,
+                padding: `${SPACE.md}px ${SPACE.lg}px`,
+                marginBottom: -1,
+                borderRadius: 0,
+                background: "transparent",
+                borderBottom: `2px solid ${active ? T.accent || COLOR.gold : "transparent"}`,
+                color: active ? COLOR.text : COLOR.textMuted,
+              }}
+            >
+              {label}
+              <span style={{ fontSize: FONT.xs, fontWeight: 500, color: COLOR.textSubtle, fontVariantNumeric: "tabular-nums" }}>{meta}</span>
+            </button>
+          );
+        })}
       </div>
 
       <div
@@ -3314,6 +3496,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
             aria-label="Search cards"
             style={{ ...IS, flex: "1 1 240px", borderColor: T.border, padding: `${SPACE.md}px ${SPACE.lg}px` }}
           />
+          {view === "cards" && (
           <div style={{ display: "flex", gap: SPACE.xs, alignItems: "center" }} role="group" aria-label="Add cards to">
             <span style={{ ...LS, marginBottom: 0 }}>Add to</span>
             <LibraryChip active={target === "mainDeck"} color={T.accent} onClick={() => setTarget("mainDeck")}>
@@ -3323,20 +3506,24 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
               Sideboard
             </LibraryChip>
           </div>
+          )}
         </div>
 
+        {view === "cards" && (
         <div style={{ display: "flex", gap: SPACE.xs, flexWrap: "wrap", alignItems: "center" }}>
           <span style={{ ...LS, marginBottom: 0, marginRight: 4 }}>Type</span>
-          {LIBRARY_TYPES.map((t) => (
+          {viewTypes.map((t) => (
             <LibraryChip key={t} active={types.includes(t)} color={T.accent} onClick={() => toggle(types, setTypes, t)}>
               {t}
             </LibraryChip>
           ))}
         </div>
+        )}
 
+        {view !== "battlefields" && (
         <div style={{ display: "flex", gap: SPACE.xs, flexWrap: "wrap", alignItems: "center" }}>
           <span style={{ ...LS, marginBottom: 0, marginRight: 4 }}>Domain</span>
-          {LIBRARY_DOMAINS.map((d) => (
+          {domainChoices.filter((d) => view !== "runes" || d !== "Colorless").map((d) => (
             <LibraryChip key={d} active={domains.includes(d)} color={DOMAIN_COLORS[d].text} onClick={() => toggle(domains, setDomains, d)}>
               {d}
             </LibraryChip>
@@ -3347,11 +3534,13 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
             onClick={() => setFitsLegend((v) => !v)}
             title={legendDomains ? `Only cards playable with ${getLegendFullName(legend)} (${legend.domain.join(" / ")})` : "Add a Legend to your deck first"}
           >
-            Fits my Legend
+            {legendDomains ? `Only ${legend.domain.join(" + ")}` : "Fits my Legend"}
           </LibraryChip>
         </div>
+        )}
 
         <div style={{ display: "flex", gap: SPACE.md, flexWrap: "wrap", alignItems: "center" }}>
+          {view === "cards" && (
           <label style={{ ...LS, marginBottom: 0 }}>
             Energy{" "}
             <select value={energy} onChange={(e) => setEnergy(e.target.value)} style={selectStyle}>
@@ -3360,6 +3549,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
               ))}
             </select>
           </label>
+          )}
           <label style={{ ...LS, marginBottom: 0 }}>
             Rarity{" "}
             <select value={rarity} onChange={(e) => setRarity(e.target.value)} style={selectStyle}>
@@ -4268,7 +4458,7 @@ function DeckImportDialog({ initialMode = "code", deckText, ready, onApply, onCl
   );
 }
 
-function DeckSummary({ parsed, ready, onImport, onEditText, onCopyCode, theme }) {
+function DeckSummary({ parsed, ready, onCreate, onImport, onEditText, onCopyCode, theme }) {
   const T = theme || {};
   const sum = (list) => list.reduce((total, card) => total + card.count, 0);
   const legendEntry = parsed.legend[0];
@@ -4308,7 +4498,7 @@ function DeckSummary({ parsed, ready, onImport, onEditText, onCopyCode, theme })
           </div>
         </div>
       ) : (
-        <div style={{ marginBottom: SPACE.lg, fontSize: FONT.sm, color: COLOR.textSubtle }}>No deck yet. Import one to get started.</div>
+        <div style={{ marginBottom: SPACE.lg, fontSize: FONT.sm, color: COLOR.textSubtle }}>No deck yet. Create one or import a deck code.</div>
       )}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: SPACE.xs, marginBottom: SPACE.lg }}>
@@ -4320,9 +4510,14 @@ function DeckSummary({ parsed, ready, onImport, onEditText, onCopyCode, theme })
         ))}
       </div>
 
-      <button onClick={onImport} style={{ ...BS, width: "100%", background: T.gradient, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)" }}>
-        Import deck
-      </button>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: SPACE.sm }}>
+        <button onClick={onCreate} title="Start an empty deck and pick a Legend" style={{ ...BS, background: T.gradient, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)" }}>
+          Create deck
+        </button>
+        <button onClick={onImport} title="Paste a deck code or text list" style={{ ...BS, background: T.gradient, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)" }}>
+          Import deck
+        </button>
+      </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: SPACE.sm, marginTop: SPACE.sm }}>
         <button onClick={onEditText} style={{ ...BS, fontSize: FONT.sm, background: COLOR.surface, border: `1px solid ${COLOR.borderSubtle}` }}>
           Edit as text
@@ -4672,6 +4867,14 @@ export default function App() {
   const notify = (message) => {
     setSaveStatus(message);
     setFlash(message);
+  };
+
+  const createDeck = () => {
+    const hasCards = Object.values(parsed).some((list) => list.length);
+    if (hasCards && !window.confirm("Start a new empty deck? This replaces the decklist in this guide (matchups are kept).\n\nTip: use Guide → New guide to keep this deck.")) return;
+    setDeckText(EMPTY_DECK_TEXT);
+    setTab("build");
+    setPanel("library");
   };
 
   const applyImportedDeck = (text, message) => {
@@ -5368,6 +5571,7 @@ export default function App() {
                   parsed={parsed}
                   ready={ready}
                   theme={theme}
+                  onCreate={createDeck}
                   onImport={() => setImportMode("code")}
                   onEditText={() => setImportMode("text")}
                   onCopyCode={copyDeckCode}
