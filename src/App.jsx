@@ -2028,6 +2028,7 @@ function Icon({ name, size = 15 }) {
   const paths = {
     edit: "M4 20h4L18.5 9.5a2.12 2.12 0 0 0-3-3L5 17v3z M13.5 6.5l3 3",
     trash: "M4 7h16 M10 11v6 M14 11v6 M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12 M9 7V4h6v3",
+    save: "M5 3h11l3 3v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V3z M8 3v5h7V3 M8 21v-7h8v7",
   };
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2781,6 +2782,16 @@ function DeckPreview({ parsed, theme }) {
         </DeckPreviewSection>
       )}
 
+      {sideboard.length > 0 && (
+        <DeckPreviewSection title="Sideboard" meta={`${sideCount} cards · ${sideboard.length} unique`} color={COLOR.in} theme={T}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "14px 10px", alignItems: "flex-start" }}>
+            {sideboard.map((card, index) => (
+              <DeckPreviewCardTile key={`${card.name}-${index}`} card={card} theme={T} sideboard />
+            ))}
+          </div>
+        </DeckPreviewSection>
+      )}
+
       {(battlefields.length > 0 || runes.length > 0) && (
         <div style={{ display: "grid", gridTemplateColumns: battlefields.length && runes.length ? "minmax(0,1.45fr) minmax(240px,0.55fr)" : "1fr", gap: SPACE.lg }}>
           {battlefields.length > 0 && (
@@ -2805,15 +2816,6 @@ function DeckPreview({ parsed, theme }) {
         </div>
       )}
 
-      {sideboard.length > 0 && (
-        <DeckPreviewSection title="Sideboard" meta={`${sideCount} cards · ${sideboard.length} unique`} color={COLOR.in} theme={T}>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "14px 10px", alignItems: "flex-start" }}>
-            {sideboard.map((card, index) => (
-              <DeckPreviewCardTile key={`${card.name}-${index}`} card={card} theme={T} sideboard />
-            ))}
-          </div>
-        </DeckPreviewSection>
-      )}
     </div>
   );
 }
@@ -2828,7 +2830,7 @@ const DECK_SECTION_HEADERS = {
   sideboard: "Sideboard",
 };
 const DECK_SECTION_ORDER = Object.keys(DECK_SECTION_HEADERS);
-const DECK_LIMITS = { mainDeck: 40, sideboard: 8, runes: 12, battlefields: 3 };
+const DECK_LIMITS = { mainDeck: 40, sideboard: 10, runes: 12, battlefields: 3 };
 const MAX_COPIES = 3;
 const LIBRARY_DOMAINS = ["Fury", "Calm", "Mind", "Body", "Chaos", "Order", "Colorless"];
 const LIBRARY_RARITIES = ["Common", "Uncommon", "Rare", "Epic", "Showcase"];
@@ -3219,8 +3221,78 @@ function LegendPicker({ current, onPick, onCancel, theme }) {
   );
 }
 
+function championCandidates(legendCard) {
+  const character = legendCard ? normalizeName(getLegendTitle(legendCard)) : "";
+  if (!character) return [];
+  return allCardsArr
+    .filter((c) => isChampionCandidate(c) && normalizeName(c.name).startsWith(`${character},`))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Second step: the Chosen Champion, a unit of the Legend's character.
+function ChampionPicker({ legendCard, current, onPick, onSkip, theme }) {
+  const T = theme || {};
+  const options = useMemo(() => championCandidates(legendCard), [legendCard?.id]);
+  const currentKey = current ? normalizeName(current) : "";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: SPACE.lg }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: SPACE.lg, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: SPACE.lg, alignItems: "center" }}>
+          {legendCard && <CardImage imageUrl={legendCard.imageUrl} label={getLegendTitle(legendCard)} w={54} h={76} radius={RADIUS.sm} />}
+          <div>
+            <div style={{ fontSize: FONT.xs, fontWeight: 600, color: T.accent || COLOR.gold, textTransform: "uppercase", letterSpacing: 0.5 }}>Step 2 of 2</div>
+            <h2 style={{ margin: `${SPACE.xs}px 0 0`, fontSize: FONT.xl + 4, fontWeight: 700, letterSpacing: -0.3, color: COLOR.text }}>Choose your Champion</h2>
+            <div style={{ marginTop: SPACE.xs, fontSize: FONT.sm, color: COLOR.textSubtle }}>
+              Your Chosen Champion must be a {legendCard ? getLegendTitle(legendCard) : "Legend"} unit. One copy is added to your main deck.
+            </div>
+          </div>
+        </div>
+        <button onClick={onSkip} style={{ ...BS, background: COLOR.surface, border: `1px solid ${COLOR.borderStrong}` }}>
+          {current ? "Keep current" : "Skip for now"}
+        </button>
+      </div>
+
+      {options.length ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: SPACE.lg }}>
+          {options.map((card) => {
+            const isCurrent = normalizeName(card.name) === currentKey;
+            return (
+              <button
+                key={card.id}
+                onClick={() => onPick(card)}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: SPACE.sm,
+                  padding: SPACE.md,
+                  borderRadius: RADIUS.lg,
+                  cursor: "pointer",
+                  fontFamily: FONT_FAMILY.display,
+                  background: isCurrent ? T.glow || COLOR.surfaceHover : COLOR.surface,
+                  border: `1px solid ${isCurrent ? T.borderBright || COLOR.borderStrong : COLOR.borderFaint}`,
+                }}
+              >
+                <CardImage imageUrl={card.imageUrl} label={card.name} w={150} h={210} radius={RADIUS.md} />
+                <div style={{ fontSize: FONT.md, fontWeight: 600, color: COLOR.text }}>{card.name.split(",")[0]}</div>
+                <div style={{ fontSize: FONT.xs, color: COLOR.textSubtle }}>{card.name.split(",").slice(1).join(",").trim()}</div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div style={{ padding: 30, textAlign: "center", color: COLOR.textSubtle, border: `1px dashed ${COLOR.borderSubtle}`, borderRadius: RADIUS.lg }}>
+          No champion units found for this Legend yet. You can set one later from the card library.
+        </div>
+      )}
+    </div>
+  );
+}
+
 const LIBRARY_VIEWS = [
-  ["cards", "Main deck & sideboard", ["Unit", "Spell", "Gear"]],
+  ["main", "Main deck", ["Unit", "Spell", "Gear"]],
+  ["side", "Sideboard", ["Unit", "Spell", "Gear"]],
   ["battlefields", "Battlefields", ["Battlefield"]],
   ["runes", "Runes", ["Rune"]],
 ];
@@ -3231,13 +3303,13 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
   const [types, setTypes] = useState([]);
   const [domains, setDomains] = useState([]);
   const [fitsLegend, setFitsLegend] = useState(true);
-  const [view, setView] = useState("cards");
-  const [pickingLegend, setPickingLegend] = useState(false);
+  const [view, setView] = useState("main");
+  const [step, setStep] = useState(null); // null | "legend" | "champion"
+  const [pendingLegend, setPendingLegend] = useState(null);
   const [energy, setEnergy] = useState("Any");
   const [rarity, setRarity] = useState("Any");
   const [set, setSet] = useState("Any");
   const [sort, setSort] = useState("set");
-  const [target, setTarget] = useState("mainDeck");
   const [onlyInDeck, setOnlyInDeck] = useState(false);
   const [limit, setLimit] = useState(LIBRARY_PAGE);
 
@@ -3249,6 +3321,9 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
 
   const legendDomains = legend?.domain?.length ? [...legend.domain, "Colorless"] : null;
   const viewTypes = LIBRARY_VIEWS.find(([key]) => key === view)[2];
+  const isCardView = view === "main" || view === "side";
+  // Main deck and sideboard browse the same cards; the tab decides where a click adds them.
+  const target = view === "side" ? "sideboard" : "mainDeck";
 
   // A new Legend (picked or imported) always starts filtered to its domains.
   useEffect(() => {
@@ -3340,6 +3415,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
       if (totals.runes >= DECK_LIMITS.runes) return [false, "Rune deck is full (12)"];
       return [true, "Add to Runes"];
     }
+    if (section === "sideboard" && totals.sideboard >= DECK_LIMITS.sideboard) return [false, `Sideboard is full (${DECK_LIMITS.sideboard})`];
     const copies = (counts.mainDeck.get(key) || 0) + (counts.sideboard.get(key) || 0);
     if (copies >= MAX_COPIES) return [false, `Max ${MAX_COPIES} copies across MainDeck and Sideboard`];
     return [true, `Add to ${section === "sideboard" ? "Sideboard" : "MainDeck"}`];
@@ -3367,27 +3443,22 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
 
   const pickLegend = (card) => {
     setDeckText((text) => adjustDeckText(text, "legend", deckNameOf(card), 1, { replace: true }));
-    setPickingLegend(false);
-    setView("cards");
+    setView("main");
+    setPendingLegend(card);
+    setStep(championCandidates(card).length ? "champion" : null);
   };
 
-  const meter = (label, value, max) => (
-    <div
-      key={label}
-      style={{
-        padding: `${SPACE.sm}px ${SPACE.md}px`,
-        borderRadius: RADIUS.md,
-        background: "rgba(0,0,0,0.25)",
-        border: `1px solid ${value > max ? COLOR.tough : value === max ? COLOR.in : COLOR.borderSubtle}`,
-        fontSize: FONT.xs,
-        fontFamily: FONT_FAMILY.display,
-        color: COLOR.textMuted,
-        whiteSpace: "nowrap",
-      }}
-    >
-      {label} <strong style={{ color: value > max ? COLOR.tough : value === max ? COLOR.in : COLOR.text }}>{value}</strong>/{max}
-    </div>
-  );
+  const pickChampion = (card) => {
+    setDeckText((text) => {
+      let next = adjustDeckText(text, "champion", card.name, 1, { replace: true });
+      // The Chosen Champion is also one of the main-deck cards.
+      if (!parseDecklist(next).mainDeck.some((c) => normalizeName(c.name) === normalizeName(card.name))) {
+        next = adjustDeckText(next, "mainDeck", card.name, 1);
+      }
+      return next;
+    });
+    setStep(null);
+  };
 
   const selectStyle = { ...IS, width: "auto", padding: `${SPACE.sm}px ${SPACE.md}px`, fontSize: FONT.sm, borderColor: T.border };
   const visible = filtered.slice(0, limit);
@@ -3396,12 +3467,24 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
     return <div style={{ padding: 30, textAlign: "center", color: COLOR.textSubtle, fontSize: FONT.md }}>Loading card library…</div>;
   }
 
-  if (!parsed.legend.length || pickingLegend) {
+  if (!parsed.legend.length || step === "legend") {
     return (
       <LegendPicker
         current={legend}
         onPick={pickLegend}
-        onCancel={parsed.legend.length ? () => setPickingLegend(false) : null}
+        onCancel={parsed.legend.length ? () => setStep(null) : null}
+        theme={T}
+      />
+    );
+  }
+
+  if (step === "champion") {
+    return (
+      <ChampionPicker
+        legendCard={pendingLegend || legend}
+        current={parsed.champion[0]?.name}
+        onPick={pickChampion}
+        onSkip={() => setStep(null)}
         theme={T}
       />
     );
@@ -3420,7 +3503,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
         </div>
         <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap", alignItems: "center" }}>
           <button
-            onClick={() => setPickingLegend(true)}
+            onClick={() => setStep("legend")}
             title="Change Legend"
             style={{ ...BS, display: "flex", alignItems: "center", gap: SPACE.sm, padding: `${SPACE.xs}px ${SPACE.md}px`, fontSize: FONT.xs, fontWeight: 500, color: COLOR.textMuted, background: COLOR.surface, border: `1px solid ${COLOR.borderSubtle}` }}
           >
@@ -3430,10 +3513,24 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
             <strong style={{ color: COLOR.text }}>{legend ? getLegendTitle(legend) : parsed.legend[0]?.name}</strong>
             <span style={{ color: COLOR.textSubtle }}>· Change</span>
           </button>
-          {meter("Main", totals.mainDeck, DECK_LIMITS.mainDeck)}
-          {meter("Runes", totals.runes, DECK_LIMITS.runes)}
-          {meter("Battlefields", totals.battlefields, DECK_LIMITS.battlefields)}
-          {meter("Side", totals.sideboard, DECK_LIMITS.sideboard)}
+          <button
+            onClick={() => {
+              setPendingLegend(null);
+              setStep("champion");
+            }}
+            title="Change Chosen Champion"
+            style={{ ...BS, display: "flex", alignItems: "center", gap: SPACE.sm, padding: `${SPACE.xs}px ${SPACE.md}px ${SPACE.xs}px ${SPACE.xs}px`, fontSize: FONT.xs, fontWeight: 500, color: COLOR.textMuted, background: COLOR.surface, border: `1px solid ${parsed.champion[0] ? COLOR.borderSubtle : T.borderBright || COLOR.borderStrong}` }}
+          >
+            {parsed.champion[0] ? (
+              <>
+                <CardImage name={parsed.champion[0].name} w={18} h={25} radius={3} border="none" />
+                <span>Champion</span>
+                <strong style={{ color: COLOR.text }}>{parsed.champion[0].name.split(",").slice(1).join(",").trim() || parsed.champion[0].name}</strong>
+              </>
+            ) : (
+              <strong style={{ color: T.accent || COLOR.text, paddingLeft: SPACE.xs }}>+ Choose champion</strong>
+            )}
+          </button>
         </div>
       </div>
 
@@ -3441,9 +3538,11 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
         {LIBRARY_VIEWS.map(([key, label]) => {
           const active = view === key;
           const meta =
-            key === "cards"
+            key === "main"
               ? `${totals.mainDeck}/${DECK_LIMITS.mainDeck}`
-              : key === "battlefields"
+              : key === "side"
+                ? `${totals.sideboard}/${DECK_LIMITS.sideboard}`
+                : key === "battlefields"
                 ? `${totals.battlefields}/${DECK_LIMITS.battlefields}`
                 : `${totals.runes}/${DECK_LIMITS.runes}`;
           return (
@@ -3496,20 +3595,9 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
             aria-label="Search cards"
             style={{ ...IS, flex: "1 1 240px", borderColor: T.border, padding: `${SPACE.md}px ${SPACE.lg}px` }}
           />
-          {view === "cards" && (
-          <div style={{ display: "flex", gap: SPACE.xs, alignItems: "center" }} role="group" aria-label="Add cards to">
-            <span style={{ ...LS, marginBottom: 0 }}>Add to</span>
-            <LibraryChip active={target === "mainDeck"} color={T.accent} onClick={() => setTarget("mainDeck")}>
-              MainDeck
-            </LibraryChip>
-            <LibraryChip active={target === "sideboard"} color={COLOR.in} onClick={() => setTarget("sideboard")}>
-              Sideboard
-            </LibraryChip>
-          </div>
-          )}
         </div>
 
-        {view === "cards" && (
+        {isCardView && (
         <div style={{ display: "flex", gap: SPACE.xs, flexWrap: "wrap", alignItems: "center" }}>
           <span style={{ ...LS, marginBottom: 0, marginRight: 4 }}>Type</span>
           {viewTypes.map((t) => (
@@ -3540,7 +3628,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
         )}
 
         <div style={{ display: "flex", gap: SPACE.md, flexWrap: "wrap", alignItems: "center" }}>
-          {view === "cards" && (
+          {isCardView && (
           <label style={{ ...LS, marginBottom: 0 }}>
             Energy{" "}
             <select value={energy} onChange={(e) => setEnergy(e.target.value)} style={selectStyle}>
@@ -3593,10 +3681,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
           {visible.map((card) => {
             const key = normalizeName(deckNameOf(card));
             const section = deckSectionForCard(card, target);
-            const count =
-              section === "mainDeck" || section === "sideboard"
-                ? (counts.mainDeck.get(key) || 0) + (counts.sideboard.get(key) || 0)
-                : counts[section].get(key) || 0;
+            const count = counts[section].get(key) || 0;
             const [canAdd, addTitle] = describeAdd(card);
             const isChampion = counts.champion.has(key);
             return (
@@ -3829,11 +3914,14 @@ function saveGuideLibrary(lib) {
 function guideSummaries(lib) {
   return lib.order.map((id) => {
     const g = lib.guides[id];
-    const legend = parseDecklist(g.deckText || "").legend[0]?.name || "";
+    const deck = parseDecklist(g.deckText || "");
+    const legend = deck.legend[0]?.name || "";
     return {
       id,
       name: g.deckName?.trim() || "Untitled guide",
       legend,
+      champion: deck.champion[0]?.name || "",
+      mainCount: deck.mainDeck.reduce((n, c) => n + c.count, 0),
       matchups: g.matchups?.length || 0,
       savedAt: g.savedAt,
     };
@@ -3919,7 +4007,7 @@ function AccountMenu({ user, status, onSignIn, onSignOut, onSyncNow }) {
       <button
         onClick={onSignIn}
         title="Save your guides to your Discord account"
-        style={{ ...BS, display: "flex", alignItems: "center", gap: SPACE.sm, padding: `${SPACE.sm}px ${SPACE.lg}px`, background: "#5865F2", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.2)" }}
+        style={{ ...BS, display: "flex", alignItems: "center", gap: SPACE.sm, whiteSpace: "nowrap", padding: `${SPACE.sm}px ${SPACE.lg}px`, background: "#5865F2", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.2)" }}
       >
         <Icon name="discord" size={16} />
         Sign in
@@ -4257,6 +4345,7 @@ function ViewTabs({ tab, setTab, theme }) {
       }}
     >
       {[
+        ["decks", "My decks"],
         ["build", "Build"],
         ["preview", "Preview"],
       ].map(([key, label]) => {
@@ -4474,7 +4563,10 @@ function DeckSummary({ parsed, ready, onCreate, onImport, onEditText, onCopyCode
     <div>
       {legendEntry ? (
         <div style={{ display: "flex", alignItems: "center", gap: SPACE.lg, marginBottom: SPACE.lg }}>
-          <CardImage name={legendEntry.name} wantedType="Legend" w={46} h={64} radius={RADIUS.sm} />
+          <div style={{ display: "flex", gap: SPACE.xs, flexShrink: 0 }}>
+            <CardImage name={legendEntry.name} wantedType="Legend" w={46} h={64} radius={RADIUS.sm} title="Legend" />
+            {parsed.champion[0] && <CardImage name={parsed.champion[0].name} w={46} h={64} radius={RADIUS.sm} title={`Champion: ${parsed.champion[0].name}`} />}
+          </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: FONT.base, fontWeight: 600, color: COLOR.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {legendCard ? getLegendTitle(legendCard) : legendEntry.name.split(",")[0]}
@@ -4482,6 +4574,11 @@ function DeckSummary({ parsed, ready, onCreate, onImport, onEditText, onCopyCode
             <div style={{ fontSize: FONT.sm, color: COLOR.textSubtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {legendCard ? getLegendSubtitle(legendCard) : legendEntry.name.split(",").slice(1).join(",").trim()}
             </div>
+            {parsed.champion[0] && (
+              <div style={{ fontSize: FONT.xs, color: COLOR.textMuted, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                Champion: {parsed.champion[0].name.split(",").slice(1).join(",").trim() || parsed.champion[0].name}
+              </div>
+            )}
             {parsed.runes.length > 0 && (
               <div style={{ display: "flex", gap: SPACE.xs, marginTop: SPACE.sm }}>
                 {parsed.runes.map((r) => {
@@ -4526,6 +4623,118 @@ function DeckSummary({ parsed, ready, onCreate, onImport, onEditText, onCopyCode
           Copy deck code
         </button>
       </div>
+    </div>
+  );
+}
+
+// ── MY DECKS ───────────────────────────────────────────────────────────────
+function MyDecksPage({ guides, activeId, ready, signedIn, onOpen, onCreate, onDuplicate, onDelete, onSignIn, theme }) {
+  const T = theme || {};
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const list = guides.filter((g) => !q || `${g.name} ${g.legend} ${g.champion}`.toLowerCase().includes(q));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: SPACE.xl }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: SPACE.lg, flexWrap: "wrap" }}>
+        <div>
+          <h1 style={{ margin: 0, fontSize: FONT.xl + 8, fontWeight: 700, letterSpacing: -0.4, color: COLOR.text }}>My decks</h1>
+          <div style={{ marginTop: SPACE.xs, fontSize: FONT.sm, color: COLOR.textSubtle, display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+            {guides.length} saved deck{guides.length === 1 ? "" : "s"} ·{" "}
+            {signedIn ? (
+              <span style={{ color: COLOR.good }}>Saved to your Discord account</span>
+            ) : cloudEnabled ? (
+              <>
+                <span>Saved in this browser only</span>
+                <button onClick={onSignIn} style={{ ...BS, display: "inline-flex", alignItems: "center", gap: 6, padding: `2px ${SPACE.md}px`, fontSize: FONT.xs, background: "#5865F2" }}>
+                  <Icon name="discord" size={13} /> Sign in to keep them safe
+                </button>
+              </>
+            ) : (
+              <span>Saved in this browser</span>
+            )}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center" }}>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search decks…" aria-label="Search decks" style={{ ...IS, width: 220 }} />
+          <button onClick={onCreate} style={{ ...BS, background: T.gradient, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)", whiteSpace: "nowrap" }}>
+            + Create deck
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: SPACE.lg }}>
+        {list.map((g) => {
+          const legendCard = ready && g.legend ? lookupCard(g.legend, "Legend") : null;
+          const isActive = g.id === activeId;
+          return (
+            <div
+              key={g.id}
+              style={{
+                position: "relative",
+                display: "flex",
+                flexDirection: "column",
+                borderRadius: RADIUS.lg,
+                overflow: "hidden",
+                background: COLOR.panel,
+                border: `1px solid ${isActive ? T.borderBright || COLOR.borderStrong : COLOR.borderSubtle}`,
+              }}
+            >
+              <button
+                onClick={() => onOpen(g.id)}
+                title={`Open ${g.name}`}
+                style={{ all: "unset", cursor: "pointer", display: "block" }}
+              >
+                <div style={{ position: "relative", height: 132, overflow: "hidden", background: COLOR.panelRaised }}>
+                  {legendCard?.imageUrl && (
+                    <img
+                      src={proxiedImageUrl(legendCard.imageUrl)}
+                      alt=""
+                      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", objectPosition: "center 18%", transform: "scale(1.25)", opacity: 0.85 }}
+                    />
+                  )}
+                  <div style={{ position: "absolute", inset: 0, background: `linear-gradient(180deg, transparent 30%, ${COLOR.bg} 100%)` }} />
+                  <div style={{ position: "absolute", left: SPACE.md, bottom: SPACE.sm, display: "flex", gap: SPACE.xs }}>
+                    {(legendCard?.domain || []).map((d) => (
+                      <RuneIcon key={d} domain={d} size={20} title={d} />
+                    ))}
+                  </div>
+                  {g.champion && (
+                    <div style={{ position: "absolute", right: SPACE.md, bottom: -18 }}>
+                      <CardImage name={g.champion} w={50} h={70} radius={RADIUS.sm} title={`Champion: ${g.champion}`} />
+                    </div>
+                  )}
+                  {isActive && (
+                    <span style={{ position: "absolute", top: SPACE.sm, left: SPACE.sm, padding: `2px ${SPACE.sm}px`, borderRadius: RADIUS.pill, fontSize: FONT.xxs, fontWeight: 600, background: "rgba(0,0,0,0.6)", color: COLOR.text }}>
+                      Open now
+                    </span>
+                  )}
+                </div>
+                <div style={{ padding: `${SPACE.md}px ${SPACE.lg}px ${SPACE.lg}px` }}>
+                  <div style={{ fontSize: FONT.base, fontWeight: 700, color: COLOR.text, paddingRight: 56, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.name}</div>
+                  <div style={{ fontSize: FONT.xs, color: COLOR.textSubtle, marginTop: 2, paddingRight: 56, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {legendCard ? getLegendFullName(legendCard) : g.legend || "No Legend yet"}
+                  </div>
+                  <div style={{ display: "flex", gap: SPACE.md, marginTop: SPACE.md, fontSize: FONT.xs, color: COLOR.textMuted }}>
+                    <span>{g.mainCount}/40 cards</span>
+                    <span>{g.matchups} matchup{g.matchups === 1 ? "" : "s"}</span>
+                    <span style={{ marginLeft: "auto", color: COLOR.textFaint }}>{formatSavedAt(g.savedAt)}</span>
+                  </div>
+                </div>
+              </button>
+              <div style={{ position: "absolute", top: SPACE.sm, right: SPACE.sm, display: "flex", gap: SPACE.xs }}>
+                <button onClick={() => onDuplicate(g.id)} title="Duplicate" aria-label={`Duplicate ${g.name}`} style={{ ...BS, padding: `3px ${SPACE.sm}px`, fontSize: FONT.xs, background: "rgba(0,0,0,0.55)" }}>
+                  Copy
+                </button>
+                <button onClick={() => onDelete(g.id)} title="Delete" aria-label={`Delete ${g.name}`} style={{ ...iconButtonStyle(COLOR.dangerText), width: 26, height: 26, background: "rgba(0,0,0,0.55)", border: "none" }}>
+                  <Icon name="trash" size={13} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {list.length === 0 && <div style={{ padding: 30, textAlign: "center", color: COLOR.textSubtle }}>No decks match “{query}”.</div>}
     </div>
   );
 }
@@ -4597,6 +4806,25 @@ export default function App() {
   const theme = useMemo(() => deriveTheme(parsed.runes), [parsed.runes]);
   const legendCard = parsed.legend[0];
   const bgLegend = legendCard ? lookupCard(legendCard.name, "Legend") : null;
+
+  // Name the deck after its Legend when a deck is created, or when the name
+  // was still the previous Legend's (i.e. never customised).
+  const renameOnLegend = useRef(false);
+  const prevLegendRef = useRef(null);
+  useEffect(() => {
+    if (!bgLegend) return;
+    const prev = prevLegendRef.current;
+    prevLegendRef.current = bgLegend;
+    if (prev && prev.id === bgLegend.id) return;
+    const name = deckName.trim();
+    const wasAuto =
+      renameOnLegend.current ||
+      !name ||
+      name === "New guide" ||
+      (prev && [getLegendTitle(prev), getLegendFullName(prev)].includes(name));
+    renameOnLegend.current = false;
+    if (wasAuto) setDeckName(getLegendTitle(bgLegend));
+  }, [bgLegend?.id]);
 
   const matchupCounts = useMemo(
     () =>
@@ -4873,11 +5101,60 @@ export default function App() {
     const hasCards = Object.values(parsed).some((list) => list.length);
     if (hasCards && !window.confirm("Start a new empty deck? This replaces the decklist in this guide (matchups are kept).\n\nTip: use Guide → New guide to keep this deck.")) return;
     setDeckText(EMPTY_DECK_TEXT);
+    renameOnLegend.current = true;
+    prevLegendRef.current = null;
     setTab("build");
     setPanel("library");
   };
 
+  // From "My decks": a brand-new deck gets its own guide.
+  const createDeckInNewGuide = () => {
+    addGuide(blankGuideState(author));
+    renameOnLegend.current = true;
+    prevLegendRef.current = null;
+    setTab("build");
+    setPanel("library");
+  };
+
+  const openFromLibrary = (id) => {
+    switchGuide(id);
+    setTab("build");
+  };
+
+  const duplicateGuideById = (id) => {
+    captureActiveGuide();
+    const source = libraryRef.current.guides[id];
+    if (!source) return;
+    addGuide({ ...source, deckName: `${source.deckName || "Deck"} (copy)`, savedAt: new Date().toISOString() });
+    setTab("decks");
+    setFlash("Deck duplicated");
+  };
+
+  const saveNow = async () => {
+    captureActiveGuide();
+    persistLibrary();
+    if (!cloudUserRef.current) {
+      setFlash(cloudEnabled ? "Saved in this browser — sign in to save to your account" : "Saved in this browser");
+      return;
+    }
+    setCloudStatus({ kind: "syncing", text: "Saving…" });
+    try {
+      await upsertGuide(activeGuideId, libraryRef.current.guides[activeGuideId]);
+      syncedNow();
+      setFlash("Saved to your Discord account");
+    } catch (err) {
+      syncFailed(err);
+      setFlash("Couldn't save online — saved in this browser");
+    }
+  };
+
   const applyImportedDeck = (text, message) => {
+    const importedLegend = parseDecklist(text).legend[0];
+    const legendCardForName = importedLegend ? lookupCard(importedLegend.name, "Legend") : null;
+    if (legendCardForName) {
+      setDeckName(getLegendTitle(legendCardForName));
+      prevLegendRef.current = legendCardForName;
+    }
     setDeckText(text);
     setImportMode(null);
     setFlash(message);
@@ -5421,6 +5698,30 @@ export default function App() {
 
       <RiftSigil />
 
+      {flash && (
+        <div
+          role="status"
+          style={{
+            position: "fixed",
+            left: "50%",
+            bottom: SPACE.xxl,
+            transform: "translateX(-50%)",
+            zIndex: 120,
+            maxWidth: "calc(100vw - 32px)",
+            padding: `${SPACE.md}px ${SPACE.xl}px`,
+            borderRadius: RADIUS.pill,
+            background: COLOR.menuBg,
+            boxShadow: SHADOW.menu,
+            fontSize: FONT.sm,
+            fontWeight: 500,
+            color: COLOR.text,
+            pointerEvents: "none",
+          }}
+        >
+          {flash}
+        </div>
+      )}
+
       {importMode && (
         <DeckImportDialog
           initialMode={importMode}
@@ -5490,12 +5791,15 @@ export default function App() {
         <ViewTabs tab={tab} setTab={setTab} theme={theme} />
 
         <div className="topbar-actions" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: SPACE.lg }}>
-          {flash && (
-            <span role="status" style={{ fontSize: FONT.xs, color: theme.accent }}>
-              {flash}
-            </span>
-          )}
           <input ref={importRef} type="file" accept="application/json" onChange={importState} style={{ display: "none" }} />
+          <button
+            onClick={saveNow}
+            title={cloudUser ? "Save this deck to your Discord account now" : "Save this deck in this browser"}
+            style={{ ...BS, display: "flex", alignItems: "center", gap: SPACE.sm, padding: `${SPACE.sm}px ${SPACE.lg}px`, background: COLOR.surface, border: `1px solid ${COLOR.borderSubtle}` }}
+          >
+            <Icon name="save" size={14} />
+            {cloudStatus.kind === "syncing" && cloudUser ? "Saving…" : "Save"}
+          </button>
           {cloudEnabled && (
             <AccountMenu user={cloudUser} status={cloudStatus} onSignIn={handleSignIn} onSignOut={handleSignOut} onSyncNow={runSync} />
           )}
@@ -5542,6 +5846,21 @@ export default function App() {
       )}
 
       <div style={{ maxWidth: 1600, margin: "0 auto", padding: `${SPACE.xl}px ${SPACE.xl}px`, position: "relative", zIndex: 1 }}>
+        {tab === "decks" && (
+          <MyDecksPage
+            guides={guideList}
+            activeId={activeGuideId}
+            ready={ready}
+            signedIn={Boolean(cloudUser)}
+            onOpen={openFromLibrary}
+            onCreate={createDeckInNewGuide}
+            onDuplicate={duplicateGuideById}
+            onDelete={deleteGuide}
+            onSignIn={handleSignIn}
+            theme={theme}
+          />
+        )}
+
         {tab === "build" && (
           <div className="build-layout" style={{ display: "grid", gridTemplateColumns: "320px minmax(0,1fr)", gap: SPACE.xxl }}>
             <div className="editor-sidebar" style={{ display: "flex", flexDirection: "column", gap: SPACE.lg }}>
