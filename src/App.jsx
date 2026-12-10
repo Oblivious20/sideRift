@@ -109,24 +109,26 @@ function deriveTheme(runes) {
 }
 
 // ── DECKLIST PARSER ────────────────────────────────────────────────────────
+const DECK_SECTION_MAP = {
+  legend: "legend",
+  champion: "champion",
+  maindeck: "mainDeck",
+  "main deck": "mainDeck",
+  main: "mainDeck",
+  battlefields: "battlefields",
+  battlefield: "battlefields",
+  runes: "runes",
+  rune: "runes",
+  sideboard: "sideboard",
+  side: "sideboard",
+  sidedeck: "sideboard",
+};
+
 function parseDecklist(text) {
   const result = { legend: [], champion: [], mainDeck: [], battlefields: [], runes: [], sideboard: [] };
   let section = null;
 
-  const MAP = {
-    legend: "legend",
-    champion: "champion",
-    maindeck: "mainDeck",
-    "main deck": "mainDeck",
-    main: "mainDeck",
-    battlefields: "battlefields",
-    battlefield: "battlefields",
-    runes: "runes",
-    rune: "runes",
-    sideboard: "sideboard",
-    side: "sideboard",
-    sidedeck: "sideboard",
-  };
+  const MAP = DECK_SECTION_MAP;
 
   for (const raw of text.split("\n")) {
     const line = raw.trim();
@@ -157,6 +159,7 @@ function expandCards(cards) {
 // ── GLOBAL CARD STORE ──────────────────────────────────────────────────────
 let cardMap = null; // Map<lookupKey, card[]>
 let legendsArr = [];
+let allCardsArr = [];
 let loadPromise = null;
 
 // Riot's card feed sometimes exposes a Legend only by its title
@@ -283,6 +286,8 @@ async function loadCards() {
 
         for (const key of keys) addCardKey(cardMap, key, c);
       }
+
+      allCardsArr = cards.filter((c) => c.name && c.type);
 
       legendsArr = cards
         .filter((c) => c.type === "Legend")
@@ -2868,6 +2873,628 @@ function DeckPreview({ parsed, theme }) {
   );
 }
 
+// ── CARD LIBRARY ───────────────────────────────────────────────────────────
+const DECK_SECTION_HEADERS = {
+  legend: "Legend",
+  champion: "Champion",
+  mainDeck: "MainDeck",
+  battlefields: "Battlefields",
+  runes: "Runes",
+  sideboard: "Sideboard",
+};
+const DECK_SECTION_ORDER = Object.keys(DECK_SECTION_HEADERS);
+const DECK_LIMITS = { mainDeck: 40, sideboard: 8, runes: 12, battlefields: 3 };
+const MAX_COPIES = 3;
+const LIBRARY_DOMAINS = ["Fury", "Calm", "Mind", "Body", "Chaos", "Order", "Colorless"];
+const LIBRARY_TYPES = ["Unit", "Spell", "Gear", "Legend", "Battlefield", "Rune"];
+const LIBRARY_RARITIES = ["Common", "Uncommon", "Rare", "Epic", "Showcase"];
+const LIBRARY_PAGE = 60;
+const LIB_BTN = {
+  background: "rgba(255,255,255,0.05)",
+  border: "1px solid rgba(255,255,255,0.1)",
+  borderRadius: 5,
+  height: 22,
+  color: "#ddd",
+  fontSize: 13,
+  fontWeight: 700,
+  lineHeight: 1,
+  padding: 0,
+  cursor: "pointer",
+};
+
+function deckSectionOfLine(line) {
+  const hdr = line.match(/^([A-Za-z\s]+):?\s*$/);
+  return hdr ? DECK_SECTION_MAP[hdr[1].trim().toLowerCase()] || null : null;
+}
+
+// Change the count of one card inside one section of the decklist text,
+// keeping the rest of the text (order, other sections) untouched.
+function adjustDeckText(text, section, name, delta, { max = Infinity, replace = false } = {}) {
+  const lines = text.split("\n");
+  const headerIdx = {};
+  const lastIdx = {};
+  const sectionCardIdx = [];
+  let current = null;
+  let found = -1;
+
+  lines.forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line) return;
+    const sec = deckSectionOfLine(line);
+    if (sec) {
+      current = sec;
+      if (headerIdx[sec] === undefined) headerIdx[sec] = i;
+      lastIdx[sec] = i;
+      return;
+    }
+    if (!current) return;
+    const m = line.match(/^(\d+)\s+(.+)$/);
+    if (!m) return;
+    lastIdx[current] = i;
+    if (current !== section) return;
+    sectionCardIdx.push(i);
+    if (found < 0 && normalizeName(m[2]) === normalizeName(name)) found = i;
+  });
+
+  // Single-slot sections (Legend, Champion): swap the card in.
+  if (replace && delta > 0) {
+    if (found >= 0 && sectionCardIdx.length === 1) return text;
+    for (const i of [...sectionCardIdx].reverse()) lines.splice(i, 1);
+    const removedBefore = (idx) => sectionCardIdx.filter((i) => i < idx).length;
+    if (headerIdx[section] !== undefined) {
+      const at = headerIdx[section] - removedBefore(headerIdx[section]) + 1;
+      lines.splice(at, 0, `1 ${name}`);
+      return lines.join("\n");
+    }
+    return insertNewSection(lines.join("\n"), section, `1 ${name}`);
+  }
+
+  if (found >= 0) {
+    const m = lines[found].trim().match(/^(\d+)\s+(.+)$/);
+    const next = Math.min(max, parseInt(m[1], 10) + delta);
+    if (next <= 0) lines.splice(found, 1);
+    else lines[found] = `${next} ${m[2].trim()}`;
+    return lines.join("\n");
+  }
+
+  if (delta <= 0) return text;
+  const entry = `${Math.min(delta, max)} ${name}`;
+  if (headerIdx[section] !== undefined) {
+    lines.splice(lastIdx[section] + 1, 0, entry);
+    return lines.join("\n");
+  }
+  return insertNewSection(text, section, entry);
+}
+
+function insertNewSection(text, section, entry) {
+  const lines = text.split("\n");
+  const later = DECK_SECTION_ORDER.slice(DECK_SECTION_ORDER.indexOf(section) + 1);
+  let at = -1;
+  lines.forEach((raw, i) => {
+    if (at < 0 && later.includes(deckSectionOfLine(raw.trim()))) at = i;
+  });
+  if (at < 0) {
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    at = lines.length;
+  }
+  lines.splice(at, 0, `${DECK_SECTION_HEADERS[section]}:`, entry);
+  return lines.join("\n");
+}
+
+const EMPTY_DECK_TEXT = DECK_SECTION_ORDER.map((s) => `${DECK_SECTION_HEADERS[s]}:`).join("\n");
+
+// Legends are written to the decklist as "Character, Title" so they match
+// how the rest of the app resolves them.
+function deckNameOf(card) {
+  return card.type === "Legend" ? getLegendFullName(card) || card.name : card.name;
+}
+
+function isChampionCandidate(card) {
+  return card.type === "Unit" && card.name.includes(",");
+}
+
+function deckSectionForCard(card, target) {
+  if (card.type === "Legend") return "legend";
+  if (card.type === "Battlefield") return "battlefields";
+  if (card.type === "Rune") return "runes";
+  return target;
+}
+
+function sumCounts(entries) {
+  return entries.reduce((total, c) => total + c.count, 0);
+}
+
+function LibraryChip({ active, color, onClick, children, title }) {
+  return (
+    <button
+      onClick={onClick}
+      aria-pressed={active}
+      title={title}
+      style={{
+        ...BS,
+        padding: "5px 9px",
+        fontSize: 8.5,
+        color: active ? "#fff" : color || "#aaa",
+        background: active ? `${color || "#888"}30` : "rgba(255,255,255,0.025)",
+        border: `1px solid ${active ? color || "#aaa" : "rgba(255,255,255,0.08)"}`,
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+function LibraryCardTile({ card, count, section, canAdd, addTitle, onAdd, onRemove, onChampion, isChampion, theme }) {
+  const [fail, setFail] = useState(false);
+  const displayName = deckNameOf(card);
+  const T = theme || {};
+  const domainColor = DOMAIN_COLORS[card.domain?.[0]]?.border || "#888";
+  const landscape = card.orientation === "landscape" || card.type === "Battlefield";
+  const details = [
+    displayName,
+    [card.type, card.domain?.join(" / "), card.energy !== null ? `${card.energy} energy` : null, card.might !== null ? `${card.might} might` : null]
+      .filter(Boolean)
+      .join(" · "),
+    `${card.setLabel} ${card.publicCode} · ${card.rarity}`,
+    card.text,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
+      <button
+        onClick={canAdd ? onAdd : undefined}
+        title={canAdd ? `${details}\n\nClick: ${addTitle}` : `${details}\n\n${addTitle}`}
+        aria-label={`Add ${displayName}`}
+        style={{
+          position: "relative",
+          padding: 0,
+          width: "100%",
+          aspectRatio: "744 / 1039",
+          borderRadius: 8,
+          overflow: "hidden",
+          cursor: canAdd ? "pointer" : "not-allowed",
+          background: "#120404",
+          border: `1px solid ${count > 0 ? T.accent || domainColor : "rgba(255,255,255,0.08)"}`,
+          boxShadow: count > 0 ? `0 0 0 1px ${T.accent || domainColor}55, 0 6px 16px rgba(0,0,0,0.5)` : "0 4px 12px rgba(0,0,0,0.4)",
+          opacity: canAdd || count > 0 ? 1 : 0.55,
+        }}
+      >
+        {card.imageUrl && !fail ? (
+          <img
+            src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(card.imageUrl)}`}
+            alt={displayName}
+            loading="lazy"
+            onError={() => setFail(true)}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: landscape ? "contain" : "cover",
+              display: "block",
+            }}
+          />
+        ) : (
+          <div style={{ padding: 8, color: domainColor, fontSize: 10, fontFamily: "'Cinzel',serif", fontWeight: 700 }}>{displayName}</div>
+        )}
+        {count > 0 && (
+          <span
+            style={{
+              position: "absolute",
+              top: 6,
+              right: 6,
+              minWidth: 24,
+              height: 24,
+              padding: "0 6px",
+              borderRadius: 12,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              background: "rgba(5,3,3,0.92)",
+              border: `1px solid ${T.accent || "#d4b070"}`,
+              color: T.accent || "#d4b070",
+              fontSize: 11,
+              fontWeight: 900,
+            }}
+          >
+            ×{count}
+          </span>
+        )}
+        {isChampion && (
+          <span
+            style={{
+              position: "absolute",
+              left: 6,
+              top: 6,
+              padding: "2px 6px",
+              borderRadius: 6,
+              background: "rgba(5,3,3,0.92)",
+              color: "#b0b0d4",
+              fontSize: 8,
+              fontWeight: 900,
+              fontFamily: "'Cinzel',serif",
+              letterSpacing: 1,
+            }}
+          >
+            CHAMPION
+          </span>
+        )}
+      </button>
+      <div
+        title={displayName}
+        style={{
+          color: "#c7c0c0",
+          fontSize: 8.5,
+          fontFamily: "'Cinzel',serif",
+          fontWeight: 700,
+          lineHeight: 1.3,
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
+        {displayName}
+      </div>
+      <div style={{ display: "flex", gap: 4 }}>
+        <button
+          onClick={onRemove}
+          disabled={count === 0}
+          aria-label={`Remove ${displayName}`}
+          style={{ ...LIB_BTN, flex: 1, opacity: count === 0 ? 0.35 : 1, cursor: count === 0 ? "default" : "pointer" }}
+        >
+          −
+        </button>
+        <button
+          onClick={onAdd}
+          disabled={!canAdd}
+          aria-label={`Add ${displayName}`}
+          style={{ ...LIB_BTN, flex: 1, opacity: canAdd ? 1 : 0.35, cursor: canAdd ? "pointer" : "default" }}
+        >
+          +
+        </button>
+        {onChampion && (
+          <button
+            onClick={onChampion}
+            title={isChampion ? "Current Champion" : "Set as Champion"}
+            aria-label={`Set ${displayName} as Champion`}
+            style={{ ...LIB_BTN, padding: "0 6px", color: isChampion ? "#fff" : "#b0b0d4", background: isChampion ? "rgba(176,176,212,0.25)" : LIB_BTN.background }}
+          >
+            ★
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
+  const T = theme || {};
+  const [query, setQuery] = useState("");
+  const [types, setTypes] = useState([]);
+  const [domains, setDomains] = useState([]);
+  const [fitsLegend, setFitsLegend] = useState(false);
+  const [energy, setEnergy] = useState("Any");
+  const [rarity, setRarity] = useState("Any");
+  const [set, setSet] = useState("Any");
+  const [sort, setSort] = useState("set");
+  const [target, setTarget] = useState("mainDeck");
+  const [onlyInDeck, setOnlyInDeck] = useState(false);
+  const [limit, setLimit] = useState(LIBRARY_PAGE);
+
+  const sets = useMemo(() => {
+    const map = new Map();
+    for (const c of allCardsArr) if (c.setId) map.set(c.setId, c.setLabel || c.setId);
+    return [...map.entries()];
+  }, [ready]);
+
+  const legendDomains = legend?.domain?.length ? [...legend.domain, "Colorless"] : null;
+
+  const counts = useMemo(() => {
+    const result = {};
+    for (const section of DECK_SECTION_ORDER) {
+      const map = new Map();
+      for (const entry of parsed[section]) {
+        const key = normalizeName(entry.name);
+        map.set(key, (map.get(key) || 0) + entry.count);
+      }
+      result[section] = map;
+    }
+    return result;
+  }, [parsed]);
+
+  const totals = {
+    mainDeck: sumCounts(parsed.mainDeck),
+    sideboard: sumCounts(parsed.sideboard),
+    runes: sumCounts(parsed.runes),
+    battlefields: sumCounts(parsed.battlefields),
+  };
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = allCardsArr.filter((c) => {
+      if (types.length && !types.includes(c.type)) return false;
+      if (domains.length && !c.domain.some((d) => domains.includes(d))) return false;
+      if (fitsLegend && legendDomains && c.type !== "Legend" && !c.domain.every((d) => legendDomains.includes(d))) return false;
+      if (energy !== "Any") {
+        const e = Number(c.energy);
+        if (c.energy === null || c.energy === "") return false;
+        if (energy === "8+" ? e < 8 : e !== Number(energy)) return false;
+      }
+      if (rarity !== "Any" && c.rarity !== rarity) return false;
+      if (set !== "Any" && c.setId !== set) return false;
+      if (onlyInDeck && !DECK_SECTION_ORDER.some((s) => counts[s].has(normalizeName(deckNameOf(c))))) return false;
+      if (q) {
+        const hay = `${deckNameOf(c)} ${c.publicCode} ${c.text} ${c.type} ${c.domain.join(" ")}`.toLowerCase();
+        if (!q.split(/\s+/).every((word) => hay.includes(word))) return false;
+      }
+      return true;
+    });
+
+    const bySet = (a, b) =>
+      a.setId === b.setId ? (a.collectorNumber ?? 0) - (b.collectorNumber ?? 0) : a.setId.localeCompare(b.setId);
+    const energyOf = (c) => (c.energy === null || c.energy === "" ? 99 : Number(c.energy));
+    const sorters = {
+      set: bySet,
+      energy: (a, b) => energyOf(a) - energyOf(b) || deckNameOf(a).localeCompare(deckNameOf(b)),
+      name: (a, b) => deckNameOf(a).localeCompare(deckNameOf(b)),
+    };
+    return list.sort(sorters[sort]);
+  }, [ready, query, types, domains, fitsLegend, legendDomains?.join(), energy, rarity, set, sort, onlyInDeck, counts]);
+
+  useEffect(() => setLimit(LIBRARY_PAGE), [query, types, domains, fitsLegend, energy, rarity, set, sort, onlyInDeck]);
+
+  const toggle = (list, setList, value) =>
+    setList(list.includes(value) ? list.filter((v) => v !== value) : [...list, value]);
+
+  const resetFilters = () => {
+    setQuery("");
+    setTypes([]);
+    setDomains([]);
+    setFitsLegend(false);
+    setEnergy("Any");
+    setRarity("Any");
+    setSet("Any");
+    setOnlyInDeck(false);
+  };
+
+  const describeAdd = (card) => {
+    const key = normalizeName(deckNameOf(card));
+    const section = deckSectionForCard(card, target);
+    if (section === "legend") {
+      return counts.legend.has(key) ? [false, "Already your Legend"] : [true, legend ? "Replace Legend" : "Set as Legend"];
+    }
+    if (section === "battlefields") {
+      if (counts.battlefields.has(key)) return [false, "Battlefields are limited to 1 copy"];
+      if (totals.battlefields >= DECK_LIMITS.battlefields) return [false, "You already have 3 Battlefields"];
+      return [true, "Add to Battlefields"];
+    }
+    if (section === "runes") {
+      if (totals.runes >= DECK_LIMITS.runes) return [false, "Rune deck is full (12)"];
+      return [true, "Add to Runes"];
+    }
+    const copies = (counts.mainDeck.get(key) || 0) + (counts.sideboard.get(key) || 0);
+    if (copies >= MAX_COPIES) return [false, `Max ${MAX_COPIES} copies across MainDeck and Sideboard`];
+    return [true, `Add to ${section === "sideboard" ? "Sideboard" : "MainDeck"}`];
+  };
+
+  const addCard = (card) => {
+    const [ok] = describeAdd(card);
+    if (!ok) return;
+    const section = deckSectionForCard(card, target);
+    setDeckText((text) => adjustDeckText(text, section, deckNameOf(card), 1, { replace: section === "legend" }));
+  };
+
+  const removeCard = (card) => {
+    const key = normalizeName(deckNameOf(card));
+    let section = deckSectionForCard(card, target);
+    // Fall back to whichever section actually holds the card.
+    if (!counts[section].has(key)) section = DECK_SECTION_ORDER.find((s) => counts[s].has(key));
+    if (!section) return;
+    setDeckText((text) => adjustDeckText(text, section, deckNameOf(card), -1));
+  };
+
+  const setChampion = (card) => {
+    setDeckText((text) => adjustDeckText(text, "champion", card.name, 1, { replace: true }));
+  };
+
+  const startNewDeck = () => {
+    if (!window.confirm("Start a new empty decklist? Your current decklist text will be replaced.")) return;
+    setDeckText(EMPTY_DECK_TEXT);
+  };
+
+  const meter = (label, value, max) => (
+    <div
+      key={label}
+      style={{
+        padding: "6px 10px",
+        borderRadius: 8,
+        background: "rgba(0,0,0,0.25)",
+        border: `1px solid ${value > max ? "#ff7b7b" : value === max ? "#6effa8" : "rgba(255,255,255,0.08)"}`,
+        fontSize: 9,
+        fontFamily: "'Cinzel',serif",
+        color: "#aaa",
+        whiteSpace: "nowrap",
+      }}
+    >
+      {label} <strong style={{ color: value > max ? "#ff7b7b" : value === max ? "#6effa8" : "#fff" }}>{value}</strong>/{max}
+    </div>
+  );
+
+  const selectStyle = { ...IS, width: "auto", padding: "6px 8px", fontSize: 10, borderColor: T.border };
+  const visible = filtered.slice(0, limit);
+
+  if (!ready) {
+    return <div style={{ padding: 30, textAlign: "center", color: "#777", fontSize: 11 }}>Loading card library…</div>;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900, letterSpacing: 2, color: "#fff" }}>Card Library</h2>
+          <div style={{ marginTop: 4, fontSize: 9.5, color: "#888", fontFamily: "'Crimson Text',serif" }}>
+            Click a card to add it to your decklist · {filtered.length} of {allCardsArr.length} cards
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <div style={{ fontSize: 9, color: "#aaa", fontFamily: "'Cinzel',serif", padding: "6px 10px", borderRadius: 8, background: "rgba(0,0,0,0.25)", border: "1px solid rgba(255,255,255,0.08)" }}>
+            Legend <strong style={{ color: "#d4c090" }}>{parsed.legend[0]?.name || "none"}</strong>
+          </div>
+          {meter("Main", totals.mainDeck, DECK_LIMITS.mainDeck)}
+          {meter("Runes", totals.runes, DECK_LIMITS.runes)}
+          {meter("Battlefields", totals.battlefields, DECK_LIMITS.battlefields)}
+          {meter("Side", totals.sideboard, DECK_LIMITS.sideboard)}
+          <button onClick={startNewDeck} style={{ ...BS, padding: "6px 10px", fontSize: 9, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)" }}>
+            New deck
+          </button>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          padding: 10,
+          borderRadius: 12,
+          background: "rgba(0,0,0,0.2)",
+          border: `1px solid ${T.border}`,
+        }}
+      >
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search name, card text or code (e.g. OGN-001)…"
+            aria-label="Search cards"
+            style={{ ...IS, flex: "1 1 240px", borderColor: T.border, padding: "8px 12px" }}
+          />
+          <div style={{ display: "flex", gap: 4, alignItems: "center" }} role="group" aria-label="Add cards to">
+            <span style={{ ...LS, marginBottom: 0 }}>Add to</span>
+            <LibraryChip active={target === "mainDeck"} color={T.accent} onClick={() => setTarget("mainDeck")}>
+              MainDeck
+            </LibraryChip>
+            <LibraryChip active={target === "sideboard"} color="#6effa8" onClick={() => setTarget("sideboard")}>
+              Sideboard
+            </LibraryChip>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ ...LS, marginBottom: 0, marginRight: 4 }}>Type</span>
+          {LIBRARY_TYPES.map((t) => (
+            <LibraryChip key={t} active={types.includes(t)} color={T.accent} onClick={() => toggle(types, setTypes, t)}>
+              {t}
+            </LibraryChip>
+          ))}
+        </div>
+
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ ...LS, marginBottom: 0, marginRight: 4 }}>Domain</span>
+          {LIBRARY_DOMAINS.map((d) => (
+            <LibraryChip key={d} active={domains.includes(d)} color={DOMAIN_COLORS[d].text} onClick={() => toggle(domains, setDomains, d)}>
+              {d}
+            </LibraryChip>
+          ))}
+          <LibraryChip
+            active={fitsLegend}
+            color="#d4c090"
+            onClick={() => setFitsLegend((v) => !v)}
+            title={legendDomains ? `Only cards playable with ${getLegendFullName(legend)} (${legend.domain.join(" / ")})` : "Add a Legend to your deck first"}
+          >
+            Fits my Legend
+          </LibraryChip>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <label style={{ ...LS, marginBottom: 0 }}>
+            Energy{" "}
+            <select value={energy} onChange={(e) => setEnergy(e.target.value)} style={selectStyle}>
+              {["Any", "0", "1", "2", "3", "4", "5", "6", "7", "8+"].map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label style={{ ...LS, marginBottom: 0 }}>
+            Rarity{" "}
+            <select value={rarity} onChange={(e) => setRarity(e.target.value)} style={selectStyle}>
+              {["Any", ...LIBRARY_RARITIES].map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label style={{ ...LS, marginBottom: 0 }}>
+            Set{" "}
+            <select value={set} onChange={(e) => setSet(e.target.value)} style={selectStyle}>
+              <option value="Any">Any</option>
+              {sets.map(([id, label]) => (
+                <option key={id} value={id}>{label}</option>
+              ))}
+            </select>
+          </label>
+          <label style={{ ...LS, marginBottom: 0 }}>
+            Sort{" "}
+            <select value={sort} onChange={(e) => setSort(e.target.value)} style={selectStyle}>
+              <option value="set">Set number</option>
+              <option value="energy">Energy</option>
+              <option value="name">Name</option>
+            </select>
+          </label>
+          <LibraryChip active={onlyInDeck} color="#6effa8" onClick={() => setOnlyInDeck((v) => !v)}>
+            In my deck
+          </LibraryChip>
+          <button onClick={resetFilters} style={{ ...BS, marginLeft: "auto", padding: "5px 10px", fontSize: 8.5, background: "transparent", border: "1px solid rgba(255,255,255,0.08)", color: "#888" }}>
+            Reset filters
+          </button>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div style={{ padding: 30, textAlign: "center", color: "#777", fontSize: 11, border: `1px dashed ${T.border}`, borderRadius: 11 }}>
+          No cards match these filters.
+        </div>
+      ) : (
+        <div className="library-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))", gap: "14px 10px" }}>
+          {visible.map((card) => {
+            const key = normalizeName(deckNameOf(card));
+            const section = deckSectionForCard(card, target);
+            const count =
+              section === "mainDeck" || section === "sideboard"
+                ? (counts.mainDeck.get(key) || 0) + (counts.sideboard.get(key) || 0)
+                : counts[section].get(key) || 0;
+            const [canAdd, addTitle] = describeAdd(card);
+            const isChampion = counts.champion.has(key);
+            return (
+              <LibraryCardTile
+                key={card.id || card.name}
+                card={card}
+                count={count}
+                section={section}
+                canAdd={canAdd}
+                addTitle={addTitle}
+                onAdd={() => addCard(card)}
+                onRemove={() => removeCard(card)}
+                onChampion={isChampionCandidate(card) ? () => setChampion(card) : null}
+                isChampion={isChampion}
+                theme={T}
+              />
+            );
+          })}
+        </div>
+      )}
+
+      {filtered.length > limit && (
+        <button
+          onClick={() => setLimit((l) => l + LIBRARY_PAGE)}
+          style={{ ...BS, alignSelf: "center", padding: "9px 22px", background: T.gradient, border: `1px solid ${T.borderBright}` }}
+        >
+          Show more ({filtered.length - limit} left)
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ── SHARED STYLES ──────────────────────────────────────────────────────────
 const LS = {
   display: "block",
@@ -2984,7 +3611,7 @@ function sanitizeGuideState(value) {
     deckText: typeof value.deckText === "string" ? value.deckText : SAMPLE,
     matchups: Array.isArray(value.matchups) ? value.matchups : [],
     tab: value.tab === "preview" ? "preview" : "build",
-    panel: value.panel === "matchups" ? "matchups" : "deck",
+    panel: ["matchups", "library"].includes(value.panel) ? value.panel : "deck",
     savedAt: typeof value.savedAt === "string" ? value.savedAt : null,
   };
 }
@@ -3846,6 +4473,7 @@ export default function App() {
               <div style={{ display: "flex", gap: 8, padding: 5, borderRadius: 11, background: "rgba(0,0,0,0.18)", border: `1px solid ${theme.border}` }}>
                 {[
                   ["deck", "Deck Preview"],
+                  ["library", "Card Library"],
                   ["matchups", "Sideboard Matchups"],
                 ].map(([k, lbl]) => (
                   <button
@@ -3868,6 +4496,12 @@ export default function App() {
               {panel === "deck" && (
                 <Box theme={theme}>
                   <DeckPreview parsed={parsed} theme={theme} />
+                </Box>
+              )}
+
+              {panel === "library" && (
+                <Box theme={theme}>
+                  <CardLibrary deckText={deckText} setDeckText={setDeckText} parsed={parsed} legend={bgLegend} ready={ready} theme={theme} />
                 </Box>
               )}
 
