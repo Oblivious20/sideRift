@@ -3,12 +3,16 @@ import { toPng } from "html-to-image";
 import { getCodeFromDeck, getDeckFromCode } from "@piltoverarchive/riftbound-deck-codes";
 import { cloudEnabled, deleteGuideRemote, describeUser, signInWithDiscord, signOut, supabase, syncLibrary, upsertGuide } from "./cloud";
 
-// Card data comes straight from the maintained Riftbound card-data snapshot,
-// and images go through wsrv.nl (a free image CDN that sends CORS headers,
+// Card data comes from RiftHunt's bulk export of Riot's official card data
+// (https://rifthunt.com/api/), which includes every set up to Radiance.
+// Images go through wsrv.nl (a free image CDN that sends CORS headers,
 // which html-to-image needs for PNG export). No local server required.
-const CARD_DATA_URL =
-  "https://raw.githubusercontent.com/slimtreble/Riftbound-card-data/main/cards.json";
+const CARD_DATA_URL = "https://api.rifthunt.com/bulk/cards";
 const IMAGE_PROXY = "https://wsrv.nl/?url=";
+
+// Promo and box-set reprints. A card that also exists in a main set keeps
+// its main-set printing, because deck codes can only encode main sets.
+const PROMO_SETS = new Set(["OPP", "PR", "JDG", "KDA", "RWB", "SGN", "ARC", "FND"]);
 
 function toNumber(value) {
   if (value === null || value === undefined || value === "") return null;
@@ -16,13 +20,26 @@ function toNumber(value) {
   return Number.isFinite(n) ? n : value;
 }
 
+// "ogn-007a-298" -> { code: "OGN-007a", total: "298" }
+// "rad-r01" -> "RAD-R01", "ven-sp1-005" -> "VEN-SP1", "ogn-299*-298" -> "OGN-299*"
+function cardCodeFromId(id) {
+  const [set, num, total] = String(id || "").split("-");
+  if (!set || !num) return { code: "", total: "" };
+  const number = num.replace(/^[a-z]+/i, (prefix) => prefix.toUpperCase());
+  return { code: `${set.toUpperCase()}-${number}`, total: total || "" };
+}
+
 function parseCard(raw) {
+  const id = raw.riftboundId || raw.id || "";
+  const { code, total } = cardCodeFromId(id);
+  const name = raw.cleanName || raw.name || "";
   return {
-    id: raw.id || "",
-    name: raw.name || "",
-    cleanName: raw.cleanName || raw.name || "",
-    publicCode: raw.publicCode || raw.code || "",
-    collectorNumber: raw.collectorNumber ?? null,
+    id,
+    name,
+    cleanName: name,
+    publicCode: total ? `${code}/${total}` : code,
+    code,
+    collectorNumber: raw.num ?? null,
     setId: raw.set || "",
     setLabel: raw.setName || raw.set || "",
     type: raw.type || "",
@@ -32,27 +49,28 @@ function parseCard(raw) {
     energy: toNumber(raw.energy),
     might: toNumber(raw.might),
     power: toNumber(raw.power),
-    imageUrl: raw.imageUrl || null,
-    artist: raw.illustrator || "",
-    altArt: raw.isAltArt === true,
-    signature: raw.isSigned === true,
-    variant: raw.isVariant === true,
+    imageUrl: raw.imgUrl || null,
+    artist: raw.artist || "",
+    altArt: raw.alt === true,
+    signature: raw.sig === true,
+    variant: raw.over === true || (raw.variant != null && raw.variant !== "base" && raw.variant !== "alternate" && raw.variant !== "signature"),
     orientation: raw.orientation || "portrait",
     text: raw.text || "",
-    textHtml: raw.textHtml || "",
+    textHtml: raw.rich || "",
   };
 }
 
-// Keep one printing per card name, preferring the plain (non-alt, non-signed,
-// non-variant) version.
-function deduplicateCards(rawCards) {
-  const score = (c) => (c.isAltArt ? 10 : 0) + (c.isSigned ? 10 : 0) + (c.isVariant ? 5 : 0);
+// Keep one printing per card name, preferring the plain main-set version
+// over alt arts, signatures, overnumbered/showcase prints and promos.
+function deduplicateCards(cards) {
+  const score = (c) =>
+    (c.altArt ? 10 : 0) + (c.signature ? 10 : 0) + (c.variant ? 5 : 0) + (PROMO_SETS.has(c.setId) ? 3 : 0);
   const seen = new Map();
-  for (const raw of rawCards) {
-    if (!raw.name) continue;
-    const key = raw.name.trim().toLowerCase();
+  for (const card of cards) {
+    if (!card.name) continue;
+    const key = card.name.trim().toLowerCase();
     const existing = seen.get(key);
-    if (!existing || score(raw) < score(existing)) seen.set(key, raw);
+    if (!existing || score(card) < score(existing)) seen.set(key, card);
   }
   return [...seen.values()];
 }
@@ -69,18 +87,17 @@ async function fetchCards() {
   const r = await fetch(CARD_DATA_URL);
   if (!r.ok) throw new Error(`Card database responded ${r.status}`);
   const data = await r.json();
-  if (!Array.isArray(data)) throw new Error("Card database returned invalid data");
+  const rawCards = Array.isArray(data) ? data : data?.cards;
+  if (!Array.isArray(rawCards)) throw new Error("Card database returned invalid data");
 
+  const all = rawCards.map(parseCard);
   cardByCode = new Map();
-  for (const raw of data) {
-    const card = parseCard(raw);
-    for (const key of [raw.code, baseCardCode(raw.publicCode)]) {
-      const k = String(key || "").toUpperCase();
-      if (k && !cardByCode.has(k)) cardByCode.set(k, card);
-    }
+  for (const card of all) {
+    const k = card.code.toUpperCase();
+    if (k && !cardByCode.has(k)) cardByCode.set(k, card);
   }
 
-  return { cards: deduplicateCards(data).map(parseCard) };
+  return { cards: deduplicateCards(all) };
 }
 
 // ── DECK CODES (Piltover Archive format) ───────────────────────────────────
@@ -603,9 +620,9 @@ function lookupCard(name, wantedType = null) {
       // Prefer a normal/base printing when the API exposes variant flags.
       return (
         legendCandidates.find(
-          (c) => !c.isVariant && !c.isAltArt && !c.isSigned
+          (c) => !c.variant && !c.altArt && !c.signature
         ) ||
-        legendCandidates.find((c) => !c.isVariant) ||
+        legendCandidates.find((c) => !c.variant) ||
         legendCandidates[0]
       );
     }

@@ -26,8 +26,8 @@ The app runs in the browser and is hosted as a static site.
   See [SETUP-CLOUD.md](SETUP-CLOUD.md) to set it up.
 - Deck codes use Piltover Archive's
   [deck code library](https://github.com/Piltover-Archive/RiftboundDeckCodes).
-- Card data comes from the
-  [Riftbound card-data snapshot](https://github.com/slimtreble/Riftbound-card-data).
+- Card data comes from the [RiftHunt API](https://rifthunt.com/api/) bulk export
+  of Riot's official card data (all sets, including Radiance).
 - Card images are loaded through [wsrv.nl](https://wsrv.nl), which makes them
   usable for PNG export.
 - Champion names come from Riot's Data Dragon.
