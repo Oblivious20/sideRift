@@ -16,6 +16,12 @@ create table if not exists public.guides (
 
 alter table public.guides enable row level security;
 
+-- Newer Supabase projects don't expose new tables automatically. Signed-in
+-- users need table access; the policies below still limit them to their own
+-- rows. Signed-out visitors (anon) get nothing.
+grant select, insert, update, delete on table public.guides to authenticated;
+revoke all on table public.guides from anon;
+
 drop policy if exists "Users read their own guides"   on public.guides;
 drop policy if exists "Users add their own guides"    on public.guides;
 drop policy if exists "Users update their own guides" on public.guides;

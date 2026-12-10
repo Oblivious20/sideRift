@@ -48,18 +48,27 @@ In Supabase, open **Authentication → URL Configuration**:
 
 ## 5. Add the project keys to SideRift
 
-1. In Supabase, open **Project Settings → API** (or **Connect**).
-2. Copy the **Project URL** and the **anon / public** key.
+1. **Project URL:** take the project ID from your browser's address bar
+   (`supabase.com/dashboard/project/<project-id>/...`). The URL is
+   `https://<project-id>.supabase.co`. (It's also under the **Connect** button.)
+2. **Key:** open **Project Settings → API Keys** and copy the
+   **Publishable key** (`sb_publishable_...`). On older projects, use the
+   **anon / public** key under **Legacy API keys**.
 3. Put them in [`src/cloudConfig.js`](src/cloudConfig.js):
 
    ```js
-   export const SUPABASE_URL = "https://<project>.supabase.co";
-   export const SUPABASE_ANON_KEY = "<anon public key>";
+   export const SUPABASE_URL = "https://<project-id>.supabase.co";
+   export const SUPABASE_ANON_KEY = "sb_publishable_...";
    ```
 
    Both are meant to be public; the security rules from step 1 are what
-   protect the data. **Never** put the `service_role` key here.
+   protect the data. **Never** put the secret key (`sb_secret_...`) or the
+   `service_role` key here.
 4. Commit and push. The site redeploys and shows a **Sign in** button.
+
+If saving fails with "permission denied for table guides", re-run
+[`supabase/schema.sql`](supabase/schema.sql): newer projects need the
+`grant ... to authenticated` line in it.
 
 ## How syncing works
 
