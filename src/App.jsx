@@ -90,7 +90,8 @@ async function fetchCards() {
   const rawCards = Array.isArray(data) ? data : data?.cards;
   if (!Array.isArray(rawCards)) throw new Error("Card database returned invalid data");
 
-  const all = rawCards.map(parseCard);
+  // Tokens are created during play and can't be put in a deck.
+  const all = rawCards.map(parseCard).filter((card) => card.supertype !== "Token");
   cardByCode = new Map();
   for (const card of all) {
     const k = card.code.toUpperCase();
@@ -3793,44 +3794,6 @@ function Box({ title, children, theme }) {
   );
 }
 
-// ── SAMPLE ─────────────────────────────────────────────────────────────────
-const SAMPLE = `Legend:
-1 Irelia, Blade Dancer
-Champion:
-1 Irelia, Fervent
-MainDeck:
-1 Irelia, Fervent
-3 Defy
-2 Charm
-3 En Garde
-3 Defiant Dance
-3 Lonely Poro
-3 Tideturner
-1 The Syren
-3 Guardian Angel
-1 Zhonya's Hourglass
-3 Discipline
-2 Flash
-2 Ride the Wind
-1 Hard Bargain
-2 Not So Fast
-2 Desert's Call
-2 Boots of Swiftness
-3 Stellacorn Herder
-Battlefields:
-1 Targon's Peak
-1 Sunken Temple
-1 Treasure Hoard
-Runes:
-6 Chaos Rune
-6 Calm Rune
-Sideboard:
-2 Adaptatron
-2 Vex, Cheerless
-1 Rebuke
-1 Hard Bargain
-1 Zhonya's Hourglass
-1 Charm`;
 
 
 
@@ -3841,9 +3804,9 @@ function sanitizeGuideState(value) {
 
   return {
     version: 1,
-    deckName: typeof value.deckName === "string" ? value.deckName : "Kuvi's Irelia",
-    author: typeof value.author === "string" ? value.author : "Kuvi",
-    deckText: typeof value.deckText === "string" ? value.deckText : SAMPLE,
+    deckName: typeof value.deckName === "string" ? value.deckName : "New guide",
+    author: typeof value.author === "string" ? value.author : "",
+    deckText: typeof value.deckText === "string" ? value.deckText : EMPTY_DECK_TEXT,
     matchups: Array.isArray(value.matchups) ? value.matchups : [],
     tab: value.tab === "preview" ? "preview" : "build",
     panel: ["matchups", "library"].includes(value.panel) ? value.panel : "deck",
@@ -3908,7 +3871,7 @@ function loadGuideLibrary() {
   }
 
   // First run (or unreadable data): start from the old single guide if any,
-  // otherwise from the sample deck.
+  // otherwise from an empty guide.
   const id = newGuideId();
   const legacy = loadGuideState();
   const first = legacy || sanitizeGuideState({});
@@ -4804,9 +4767,9 @@ export default function App() {
   const [activeGuideId, setActiveGuideId] = useState(libraryRef.current.activeId);
   const [guideList, setGuideList] = useState(() => guideSummaries(libraryRef.current));
   const [tab, setTab] = useState(initialState?.tab || "build");
-  const [deckName, setDeckName] = useState(initialState?.deckName || "Kuvi's Irelia");
-  const [author, setAuthor] = useState(initialState?.author || "Kuvi");
-  const [deckText, setDeckText] = useState(initialState?.deckText || SAMPLE);
+  const [deckName, setDeckName] = useState(initialState?.deckName ?? "New guide");
+  const [author, setAuthor] = useState(initialState?.author ?? "");
+  const [deckText, setDeckText] = useState(initialState?.deckText ?? EMPTY_DECK_TEXT);
   const [matchups, setMatchups] = useState(initialState?.matchups || []);
   const [editing, setEditing] = useState(null);
   const [panel, setPanel] = useState(initialState?.panel || "deck");
