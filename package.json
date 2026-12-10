@@ -1,7 +1,7 @@
 {
   "name": "riftbound-guide-builder",
   "version": "1.0.0",
-  "description": "Riftbound sideboard guide builder with Riftcodex card images",
+  "description": "Build and share sideboard guides for the Riftbound trading card game",
   "scripts": {
     "dev": "vite",
     "build": "vite build"
