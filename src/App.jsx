@@ -3563,6 +3563,74 @@ function loadGuideState() {
   }
 }
 
+// ── GUIDE LIBRARY ──────────────────────────────────────────────────────────
+// All guides live in one localStorage entry:
+//   { activeId, order: [id, ...], guides: { [id]: guideState } }
+// The old single-guide key is migrated into the library on first load.
+const GUIDE_LIBRARY_KEY = "siderift-guides-v1";
+
+function newGuideId() {
+  return `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function blankGuideState(author = "") {
+  return {
+    version: 1,
+    deckName: "New guide",
+    author,
+    deckText: EMPTY_DECK_TEXT,
+    matchups: [],
+    tab: "build",
+    panel: "deck",
+    savedAt: new Date().toISOString(),
+  };
+}
+
+function loadGuideLibrary() {
+  try {
+    const raw = window.localStorage.getItem(GUIDE_LIBRARY_KEY);
+    if (raw) {
+      const lib = JSON.parse(raw);
+      const guides = {};
+      for (const id of Array.isArray(lib?.order) ? lib.order : []) {
+        const state = sanitizeGuideState(lib.guides?.[id]);
+        if (state) guides[id] = state;
+      }
+      const order = Object.keys(guides);
+      if (order.length) {
+        return { activeId: guides[lib.activeId] ? lib.activeId : order[0], order, guides };
+      }
+    }
+  } catch (err) {
+    console.warn("Could not load saved guides:", err);
+  }
+
+  // First run (or unreadable data): start from the old single guide if any,
+  // otherwise from the sample deck.
+  const id = newGuideId();
+  const legacy = loadGuideState();
+  const first = legacy || sanitizeGuideState({});
+  return { activeId: id, order: [id], guides: { [id]: first } };
+}
+
+function saveGuideLibrary(lib) {
+  window.localStorage.setItem(GUIDE_LIBRARY_KEY, JSON.stringify(lib));
+}
+
+function guideSummaries(lib) {
+  return lib.order.map((id) => {
+    const g = lib.guides[id];
+    const legend = parseDecklist(g.deckText || "").legend[0]?.name || "";
+    return {
+      id,
+      name: g.deckName?.trim() || "Untitled guide",
+      legend,
+      matchups: g.matchups?.length || 0,
+      savedAt: g.savedAt,
+    };
+  });
+}
+
 function downloadTextFile(filename, text, type = "application/json") {
   const blob = new Blob([text], { type });
   const url = URL.createObjectURL(blob);
@@ -3609,7 +3677,152 @@ async function waitForPreviewAssets(root) {
 }
 
 // ── TOP BAR ────────────────────────────────────────────────────────────────
-function FileMenu({ theme, status, onSave, onExport, onImport, onClear }) {
+function formatSavedAt(iso) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return sameDay
+    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : date.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+function GuidesMenu({ guides, activeId, onSwitch, onNew, onDuplicate, onDelete, theme }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  const active = guides.find((g) => g.id === activeId);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointer = (event) => {
+      if (ref.current && !ref.current.contains(event.target)) setOpen(false);
+    };
+    const onKey = (event) => event.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const act = (fn) => () => {
+    setOpen(false);
+    fn();
+  };
+
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Switch between your saved guides"
+        style={{
+          ...BS,
+          display: "flex",
+          alignItems: "center",
+          gap: SPACE.sm,
+          maxWidth: 260,
+          padding: `${SPACE.sm}px ${SPACE.lg}px`,
+          background: open ? COLOR.surfaceHover : COLOR.surface,
+          border: `1px solid ${open ? COLOR.borderStrong : COLOR.borderSubtle}`,
+        }}
+      >
+        <span style={{ color: COLOR.textSubtle, fontWeight: 500 }}>Guide</span>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{active?.name || "Untitled guide"}</span>
+        <span style={{ fontSize: FONT.xs, opacity: 0.6 }}>▾</span>
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          style={{
+            position: "absolute",
+            right: 0,
+            top: `calc(100% + ${SPACE.xs}px)`,
+            zIndex: 50,
+            width: 320,
+            padding: SPACE.xs,
+            borderRadius: RADIUS.lg,
+            background: COLOR.menuBg,
+            boxShadow: SHADOW.menu,
+          }}
+        >
+          <div style={{ padding: `${SPACE.sm}px ${SPACE.md}px ${SPACE.xs}px`, fontSize: FONT.xs, fontWeight: 600, color: COLOR.textSubtle, textTransform: "uppercase", letterSpacing: 0.4 }}>
+            Your guides · {guides.length}
+          </div>
+          <div style={{ maxHeight: 340, overflowY: "auto" }}>
+            {guides.map((g) => {
+              const isActive = g.id === activeId;
+              return (
+                <div key={g.id} style={{ display: "flex", alignItems: "center", gap: SPACE.xs }}>
+                  <button
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    onClick={act(() => onSwitch(g.id))}
+                    className="file-menu-item"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: SPACE.md,
+                      textAlign: "left",
+                      padding: `${SPACE.sm}px ${SPACE.md}px`,
+                      borderRadius: RADIUS.sm,
+                      border: "none",
+                      background: isActive ? COLOR.surfaceHover : "transparent",
+                      cursor: "pointer",
+                      fontFamily: FONT_FAMILY.display,
+                    }}
+                  >
+                    <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: isActive ? theme.accent : "transparent", border: isActive ? "none" : `1px solid ${COLOR.borderStrong}` }} />
+                    <span style={{ minWidth: 0, flex: 1 }}>
+                      <span style={{ display: "block", fontSize: FONT.md, fontWeight: 600, color: COLOR.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.name}</span>
+                      <span style={{ display: "block", fontSize: FONT.xs, color: COLOR.textSubtle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {[g.legend.split(",")[0], `${g.matchups} matchup${g.matchups === 1 ? "" : "s"}`, formatSavedAt(g.savedAt)].filter(Boolean).join(" · ")}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    onClick={act(() => onDelete(g.id))}
+                    title={`Delete “${g.name}”`}
+                    aria-label={`Delete ${g.name}`}
+                    style={{ ...iconButtonStyle(COLOR.textSubtle), width: 28, height: 28, background: "transparent", border: "none", flexShrink: 0 }}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ height: 1, margin: `${SPACE.xs}px 0`, background: COLOR.borderSubtle }} />
+          {[
+            ["New guide", "Start from an empty deck", onNew],
+            ["Duplicate this guide", "Copy it to try a variation", onDuplicate],
+          ].map(([label, hint, fn]) => (
+            <button
+              key={label}
+              role="menuitem"
+              onClick={act(fn)}
+              className="file-menu-item"
+              style={{ display: "block", width: "100%", textAlign: "left", padding: `${SPACE.sm}px ${SPACE.md}px`, borderRadius: RADIUS.sm, border: "none", background: "transparent", cursor: "pointer", fontFamily: FONT_FAMILY.display }}
+            >
+              <div style={{ fontSize: FONT.md, fontWeight: 600, color: COLOR.text }}>{label}</div>
+              <div style={{ fontSize: FONT.xs, color: COLOR.textSubtle, marginTop: SPACE.xxs }}>{hint}</div>
+            </button>
+          ))}
+          <div style={{ padding: `${SPACE.sm}px ${SPACE.md}px`, fontSize: FONT.xs, color: COLOR.textFaint, lineHeight: 1.4 }}>
+            Guides are saved automatically in this browser only.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FileMenu({ theme, status, onExport, onImport }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 
@@ -3635,11 +3848,8 @@ function FileMenu({ theme, status, onSave, onExport, onImport, onClear }) {
   };
 
   const items = [
-    { label: "Save to browser", hint: "Store this guide locally", action: onSave },
-    { label: "Export JSON…", hint: "Download a backup file", action: onExport },
-    { label: "Import JSON…", hint: "Load an exported guide", action: onImport },
-    { divider: true },
-    { label: "Clear saved state", hint: "Forget the copy in this browser", action: onClear, danger: true },
+    { label: "Export guide…", hint: "Download this guide as a backup file", action: onExport },
+    { label: "Import guide…", hint: "Add a guide from a backup file", action: onImport },
   ];
 
   return (
@@ -4047,7 +4257,11 @@ function RiftSigil() {
 // ── MAIN APP ───────────────────────────────────────────────────────────────
 export default function App() {
   const { ready, error } = useCardStore();
-  const initialState = useMemo(() => loadGuideState(), []);
+  const libraryRef = useRef(null);
+  if (!libraryRef.current) libraryRef.current = loadGuideLibrary();
+  const initialState = libraryRef.current.guides[libraryRef.current.activeId];
+  const [activeGuideId, setActiveGuideId] = useState(libraryRef.current.activeId);
+  const [guideList, setGuideList] = useState(() => guideSummaries(libraryRef.current));
   const [tab, setTab] = useState(initialState?.tab || "build");
   const [deckName, setDeckName] = useState(initialState?.deckName || "Kuvi's Irelia");
   const [author, setAuthor] = useState(initialState?.author || "Kuvi");
@@ -4177,14 +4391,29 @@ export default function App() {
     [deckName, author, deckText, matchups, tab, panel]
   );
 
+  const persistLibrary = () => {
+    try {
+      saveGuideLibrary(libraryRef.current);
+    } catch (err) {
+      console.error("Could not save guides:", err);
+      setSaveStatus("Could not save — browser storage may be full or disabled");
+      return;
+    }
+    setGuideList(guideSummaries(libraryRef.current));
+  };
+
   useEffect(() => {
     const id = window.setTimeout(() => {
-      window.localStorage.setItem(GUIDE_STATE_KEY, JSON.stringify(currentGuideState));
+      const lib = libraryRef.current;
+      if (!lib.guides[activeGuideId]) return; // guide was just deleted
+      lib.guides[activeGuideId] = currentGuideState;
+      lib.activeId = activeGuideId;
+      persistLibrary();
       setSaveStatus(`Autosaved at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
     }, 250);
 
     return () => window.clearTimeout(id);
-  }, [currentGuideState]);
+  }, [currentGuideState, activeGuideId]);
 
   // Short-lived confirmation next to the File menu for explicit actions;
   // the menu footer keeps the latest status (including autosave).
@@ -4215,9 +4444,69 @@ export default function App() {
     }
   };
 
-  const saveStateNow = () => {
-    window.localStorage.setItem(GUIDE_STATE_KEY, JSON.stringify(currentGuideState));
-    notify("Saved locally");
+  // Loads a guide into the editor. Autosave then keeps it in sync.
+  const openGuide = (id, state) => {
+    setDeckName(state.deckName);
+    setAuthor(state.author);
+    setDeckText(state.deckText);
+    setMatchups(state.matchups);
+    setTab(state.tab);
+    setPanel(state.panel);
+    setEditing(null);
+    setMatchupQuery("");
+    setMatchupTypeFilter("All");
+    setActiveGuideId(id);
+  };
+
+  const addGuide = (state) => {
+    const lib = libraryRef.current;
+    lib.guides[activeGuideId] = currentGuideState; // keep the one we're leaving
+    const id = newGuideId();
+    lib.guides[id] = state;
+    lib.order.unshift(id);
+    lib.activeId = id;
+    persistLibrary();
+    openGuide(id, state);
+    return id;
+  };
+
+  const switchGuide = (id) => {
+    const lib = libraryRef.current;
+    if (id === activeGuideId || !lib.guides[id]) return;
+    lib.guides[activeGuideId] = currentGuideState;
+    lib.activeId = id;
+    persistLibrary();
+    openGuide(id, lib.guides[id]);
+  };
+
+  const createGuide = () => {
+    addGuide(blankGuideState(author));
+    setImportMode("code");
+  };
+
+  const duplicateGuide = () => {
+    addGuide({ ...currentGuideState, deckName: `${deckName || "Guide"} (copy)`, savedAt: new Date().toISOString() });
+    setFlash("Guide duplicated");
+  };
+
+  const deleteGuide = (id) => {
+    const lib = libraryRef.current;
+    const name = lib.guides[id]?.deckName || "this guide";
+    if (!window.confirm(`Delete “${name}”? This can't be undone.`)) return;
+
+    delete lib.guides[id];
+    lib.order = lib.order.filter((x) => x !== id);
+    if (!lib.order.length) {
+      const fresh = newGuideId();
+      lib.guides[fresh] = blankGuideState(author);
+      lib.order = [fresh];
+    }
+    if (id === activeGuideId) {
+      lib.activeId = lib.order[0];
+      openGuide(lib.activeId, lib.guides[lib.activeId]);
+    }
+    persistLibrary();
+    setFlash("Guide deleted");
   };
 
   const exportState = () => {
@@ -4234,25 +4523,12 @@ export default function App() {
     try {
       const imported = sanitizeGuideState(JSON.parse(await file.text()));
       if (!imported) throw new Error("Invalid guide state file");
-
-      setDeckName(imported.deckName);
-      setAuthor(imported.author);
-      setDeckText(imported.deckText);
-      setMatchups(imported.matchups);
-      setTab(imported.tab);
-      setPanel(imported.panel);
-      setEditing(null);
-      notify("Imported JSON");
+      addGuide({ ...imported, savedAt: new Date().toISOString() });
+      notify("Guide imported");
     } catch (err) {
       console.error("Failed to import guide state:", err);
-      alert("Could not import this guide state file.");
+      alert("Could not import this guide file.");
     }
-  };
-
-  const clearSavedState = () => {
-    if (!window.confirm("Clear the saved guide in this browser?")) return;
-    window.localStorage.removeItem(GUIDE_STATE_KEY);
-    notify("Saved state cleared");
   };
 
   const savePreviewAsPng = async () => {
@@ -4768,13 +5044,20 @@ export default function App() {
             </span>
           )}
           <input ref={importRef} type="file" accept="application/json" onChange={importState} style={{ display: "none" }} />
+          <GuidesMenu
+            guides={guideList}
+            activeId={activeGuideId}
+            onSwitch={switchGuide}
+            onNew={createGuide}
+            onDuplicate={duplicateGuide}
+            onDelete={deleteGuide}
+            theme={theme}
+          />
           <FileMenu
             theme={theme}
             status={saveStatus}
-            onSave={saveStateNow}
             onExport={exportState}
             onImport={() => importRef.current?.click()}
-            onClear={clearSavedState}
           />
         </div>
       </header>
