@@ -68,36 +68,39 @@ async function fetchCards() {
 // Deck-specific accent colors still come from deriveTheme(runes); these
 // tokens cover everything that should stay the same whatever the deck.
 const FONT = {
-  xxs: 8, // micro labels (stat captions, print-only chips)
-  xs: 9, // uppercase labels, pills, table headers
-  sm: 10, // secondary copy
-  md: 11, // body copy, buttons
-  base: 12, // inputs, card names
-  lg: 14, // row titles, section titles
-  xl: 17, // panel headings
+  xxs: 10, // micro labels (stat captions, print-only chips)
+  xs: 11, // uppercase labels, pills, table headers
+  sm: 12, // secondary copy
+  md: 13, // body copy, buttons
+  base: 14, // inputs, card names
+  lg: 15, // row titles, section titles
+  xl: 18, // panel headings
   xxl: 26, // empty-state icons
-  display: 34, // guide title
+  display: 36, // guide title
 };
 
-const SPACE = { xxs: 2, xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24 };
+const SPACE = { xxs: 2, xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24, xxxl: 32 };
 
-const RADIUS = { sm: 4, md: 8, lg: 12, xl: 16, pill: 999 };
+const RADIUS = { sm: 6, md: 8, lg: 12, xl: 16, pill: 999 };
 
+// Inter for all UI text; Cinzel only for the guide title / brand mark so
+// the exported guide keeps a little card-game flavour.
 const FONT_FAMILY = {
-  display: "'Cinzel',serif",
-  body: "'Crimson Text',serif",
-  mono: "'Courier New',monospace",
+  display: "'Inter',system-ui,-apple-system,'Segoe UI',sans-serif",
+  body: "'Inter',system-ui,-apple-system,'Segoe UI',sans-serif",
+  mono: "'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace",
+  brand: "'Cinzel',serif",
 };
 
 // Text colors are tuned to stay at or above ~4.5:1 on the near-black panels
 // (the old #333/#444/#2a2a2a greys were close to invisible).
 const COLOR = {
-  text: "#fff",
-  textSoft: "#d6cfca",
-  textMuted: "#aea69f",
-  textSubtle: "#948c86",
-  textFaint: "#7d7670",
-  placeholder: "#7d7670",
+  text: "#f4f4f5",
+  textSoft: "#d4d4d8",
+  textMuted: "#a1a1aa",
+  textSubtle: "#8f8f99",
+  textFaint: "#76767f",
+  placeholder: "#6b6b74",
 
   gold: "#d4c090",
   goldSoft: "#d4b080",
@@ -106,29 +109,33 @@ const COLOR = {
   battlefield: "#e6a15b",
   rune: "#a080c0",
 
-  good: "#6effa8",
-  even: "#ffd97b",
-  tough: "#ff7b7b",
-  in: "#6effa8",
-  out: "#ff8888",
-  danger: "#e74c3c",
-  dangerText: "#ffaaaa",
-  info: "#7ab8ff",
+  good: "#4ade80",
+  even: "#facc15",
+  tough: "#f87171",
+  in: "#4ade80",
+  out: "#f87171",
+  danger: "#ef4444",
+  dangerText: "#fca5a5",
+  info: "#60a5fa",
 
+  bg: "#09090b",
+  panel: "#111114",
+  panelRaised: "#18181c",
   surface: "rgba(255,255,255,0.04)",
-  surfaceHover: "rgba(255,255,255,0.08)",
+  surfaceHover: "rgba(255,255,255,0.07)",
   borderSubtle: "rgba(255,255,255,0.08)",
   borderFaint: "rgba(255,255,255,0.05)",
-  cardBg: "#120404",
-  cardBorder: "rgba(255,140,60,0.3)",
-  cardBorderStrong: "rgba(255,160,60,0.45)",
-  menuBg: "#140606",
+  borderStrong: "rgba(255,255,255,0.14)",
+  cardBg: "#141417",
+  cardBorder: "rgba(255,255,255,0.1)",
+  cardBorderStrong: "rgba(255,255,255,0.18)",
+  menuBg: "#18181c",
 };
 
 const SHADOW = {
-  card: "0 8px 28px rgba(0,0,0,0.65)",
-  panel: "0 18px 48px rgba(0,0,0,0.22)",
-  menu: "0 14px 40px rgba(0,0,0,0.55)",
+  card: "0 4px 14px rgba(0,0,0,0.45)",
+  panel: "0 1px 2px rgba(0,0,0,0.3)",
+  menu: "0 12px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.06)",
 };
 
 // ── CONSTANTS ──────────────────────────────────────────────────────────────
@@ -159,81 +166,47 @@ const DOMAIN_RAW = {
   Colorless: { r: 136, g: 136, b: 136, dark: { r: 26, g: 26, b: 26 } },
 };
 
-function deriveTheme(runes) {
-  if (!runes || runes.length === 0) {
-    return {
-      primary: "#c0392b",
-      secondary: "#8b0000",
-      accent: "#ff8060",
-      bg: "#070000",
-      bgCard: "#0e0202",
-      bgPanel: "rgba(14,3,3,0.88)",
-      border: "rgba(192,57,43,0.28)",
-      borderBright: "rgba(255,100,60,0.45)",
-      glow: "rgba(180,30,0,0.12)",
-      gradient: "linear-gradient(135deg,#8b0000,#c0392b)",
-      topbar: "linear-gradient(90deg,#070000,#120303,#070000)",
-      backgroundGradient: "linear-gradient(135deg,#070000,#120303,#070000)",
-      scrollThumb: "#280000",
-    };
-  }
-
-  const expandedDomains = runes.flatMap((r) => {
-    const domain = r.name.replace(/\s*rune\s*/i, "").trim();
-    return Array(Math.max(1, r.count)).fill(domain);
-  });
-
-  const uniqueDomains = [...new Set(expandedDomains)];
-  const firstDomain = uniqueDomains[0] || "Colorless";
-  const secondDomain = uniqueDomains[1] || firstDomain;
-
-  const first = DOMAIN_RAW[firstDomain] || DOMAIN_RAW.Colorless;
-  const second = DOMAIN_RAW[secondDomain] || DOMAIN_RAW.Colorless;
-
+// Neutral dark surfaces everywhere; the deck's rune domains only tint the
+// accent color, active states and a soft glow at the top of the page.
+function buildTheme(primaryRgb, secondaryRgb) {
+  const [r1, g1, b1] = primaryRgb;
+  const [r2, g2, b2] = secondaryRgb;
+  const mix = [(r1 + r2) / 2, (g1 + g2) / 2, (b1 + b2) / 2].map(Math.round);
   const toHex = (r, g, b) =>
-    `#${[r, g, b]
-      .map((v) => Math.round(v).toString(16).padStart(2, "0"))
-      .join("")}`;
+    `#${[r, g, b].map((v) => Math.round(Math.min(255, v)).toString(16).padStart(2, "0")).join("")}`;
+  // Lighten toward white so accent text stays readable on dark panels.
+  const lift = (c, t) => c + (255 - c) * t;
+  const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a})`;
 
-  const primary = toHex(first.r, first.g, first.b);
-  const secondary = toHex(second.r, second.g, second.b);
-
-  const dark1 = toHex(first.dark.r, first.dark.g, first.dark.b);
-  const dark2 = toHex(second.dark.r, second.dark.g, second.dark.b);
-
-  const accent = toHex(
-    Math.min(255, (first.r + second.r) / 2 * 1.25),
-    Math.min(255, (first.g + second.g) / 2 * 1.25),
-    Math.min(255, (first.b + second.b) / 2 * 1.25)
-  );
-
-  const border = `rgba(${Math.round((first.r + second.r) / 2)},${Math.round((first.g + second.g) / 2)},${Math.round(
-    (first.b + second.b) / 2
-  )},0.28)`;
-
-  const borderBright = `rgba(${Math.round((first.r + second.r) / 2)},${Math.round((first.g + second.g) / 2)},${Math.round(
-    (first.b + second.b) / 2
-  )},0.5)`;
-
-  const glow = `rgba(${Math.round((first.r + second.r) / 2)},${Math.round((first.g + second.g) / 2)},${Math.round(
-    (first.b + second.b) / 2
-  )},0.13)`;
+  const primary = toHex(r1, g1, b1);
+  const secondary = toHex(r2, g2, b2);
+  const accent = toHex(lift(mix[0], 0.35), lift(mix[1], 0.35), lift(mix[2], 0.35));
 
   return {
     primary,
     secondary,
     accent,
-    bg: dark1,
-    bgCard: dark2,
-    bgPanel: `linear-gradient(145deg, rgba(${first.dark.r},${first.dark.g},${first.dark.b},0.9), rgba(${second.dark.r},${second.dark.g},${second.dark.b},0.9))`,
-    border,
-    borderBright,
-    glow,
-    gradient: `linear-gradient(135deg, ${primary}, ${secondary})`,
-    topbar: `linear-gradient(90deg, ${dark1}, ${dark2}, ${dark1})`,
-    backgroundGradient: `linear-gradient(135deg, ${dark1}, ${dark2})`,
-    scrollThumb: primary,
+    bg: COLOR.bg,
+    bgCard: COLOR.panelRaised,
+    bgPanel: COLOR.panel,
+    border: COLOR.borderSubtle,
+    borderBright: rgba(mix, 0.55),
+    glow: rgba(mix, 0.12),
+    // "gradient" is the fill for primary buttons and active tabs.
+    gradient: `linear-gradient(180deg, ${toHex(lift(r1, 0.08), lift(g1, 0.08), lift(b1, 0.08))}, ${primary})`,
+    topbar: "rgba(9,9,11,0.72)",
+    backgroundGradient: `radial-gradient(1200px 520px at 50% -180px, ${rgba([r1, g1, b1], 0.16)}, transparent 70%), radial-gradient(900px 420px at 100% -120px, ${rgba([r2, g2, b2], 0.1)}, transparent 70%), ${COLOR.bg}`,
+    scrollThumb: "rgba(255,255,255,0.14)",
   };
+}
+
+function deriveTheme(runes) {
+  if (!runes || runes.length === 0) return buildTheme([192, 57, 43], [139, 0, 0]);
+
+  const domains = [...new Set(runes.map((r) => r.name.replace(/\s*rune\s*/i, "").trim()))];
+  const first = DOMAIN_RAW[domains[0]] || DOMAIN_RAW.Colorless;
+  const second = DOMAIN_RAW[domains[1] || domains[0]] || DOMAIN_RAW.Colorless;
+  return buildTheme([first.r, first.g, first.b], [second.r, second.g, second.b]);
 }
 
 // ── DECKLIST PARSER ────────────────────────────────────────────────────────
@@ -659,7 +632,7 @@ function CardImage({
             fontSize: Math.max(FONT.xxs, Math.round(w * 0.28)),
             color: fallbackColor,
             fontFamily: FONT_FAMILY.display,
-            fontWeight: 900,
+            fontWeight: 700,
           }}
         >
           {cardInitial(text)}
@@ -721,7 +694,7 @@ function BfCard({ name, note }) {
           justifyContent: "space-between",
         }}
       >
-        <div style={{ fontWeight: 900, color: COLOR.text, fontSize: FONT.base, fontFamily: FONT_FAMILY.display, textShadow: shadowText }}>
+        <div style={{ fontWeight: 700, color: COLOR.text, fontSize: FONT.base, fontFamily: FONT_FAMILY.display, textShadow: shadowText }}>
           {name || "Battlefield"}
         </div>
         {note && (
@@ -744,19 +717,19 @@ function Badge({ name, count, isOut }) {
         display: "inline-flex",
         alignItems: "center",
         gap: SPACE.sm,
-        background: isOut ? "rgba(220,60,60,0.14)" : "rgba(60,200,120,0.14)",
-        border: `1px solid ${isOut ? "rgba(192,57,43,0.25)" : "rgba(39,174,96,0.25)"}`,
+        background: isOut ? "rgba(248,113,113,0.07)" : "rgba(74,222,128,0.07)",
+        border: `1px solid ${isOut ? "rgba(248,113,113,0.2)" : "rgba(74,222,128,0.2)"}`,
         borderRadius: RADIUS.md,
         padding: `3px ${SPACE.md}px 3px ${SPACE.xs}px`,
-        color: tone,
+        color: COLOR.text,
         fontSize: FONT.md,
+        fontWeight: 500,
         fontFamily: FONT_FAMILY.display,
         whiteSpace: "nowrap",
-        boxShadow: "inset 0 1px 0 rgba(255,255,255,0.035)",
       }}
     >
       <CardImage name={name} w={22} h={31} radius={3} border="none" />
-      <span style={{ fontWeight: 900, fontSize: FONT.sm }}>{count}×</span>
+      <span style={{ fontWeight: 700, fontSize: FONT.sm, color: tone, fontVariantNumeric: "tabular-nums" }}>{count}×</span>
       {(name || "").split(",")[0]}
     </span>
   );
@@ -772,7 +745,6 @@ function RunePip({ domain }) {
         borderRadius: "50%",
         background: c.bg,
         border: `1.5px solid ${c.border}`,
-        boxShadow: `0 0 5px ${c.border}44`,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -1110,12 +1082,12 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend...", mul
                       style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
                     />
                   ) : (
-                    <span style={{ fontSize: FONT.sm, color: COLOR.ember, fontWeight: 900 }}>{leg.name.charAt(0)}</span>
+                    <span style={{ fontSize: FONT.sm, color: COLOR.ember, fontWeight: 700 }}>{leg.name.charAt(0)}</span>
                   )}
                 </div>
               ))}
               {selected.length > 3 && (
-                <span style={{ color: COLOR.ember, fontSize: FONT.sm, fontFamily: FONT_FAMILY.display, fontWeight: 900 }}>
+                <span style={{ color: COLOR.ember, fontSize: FONT.sm, fontFamily: FONT_FAMILY.display, fontWeight: 700 }}>
                   +{selected.length - 3}
                 </span>
               )}
@@ -1275,7 +1247,7 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend...", mul
                           justifyContent: "center",
                           fontSize: FONT.lg,
                           color: COLOR.ember,
-                          fontWeight: 900,
+                          fontWeight: 700,
                           fontFamily: FONT_FAMILY.display,
                         }}
                       >
@@ -1354,7 +1326,7 @@ function CardSelector({ cards, label, selected, onChange, theme }) {
             color: activeCol,
             fontFamily: FONT_FAMILY.display,
             textTransform: "uppercase",
-            letterSpacing: 2,
+            letterSpacing: 0.5,
             fontWeight: 700,
           }}
         >
@@ -1544,16 +1516,16 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, current
   return (
     <div
       style={{
-        background: T.bgPanel || "rgba(15,3,3,0.97)",
-        border: `1px solid ${T.borderBright || "rgba(255,120,60,0.28)"}`,
+        background: COLOR.panel,
+        border: `1px solid ${COLOR.borderStrong}`,
         borderRadius: RADIUS.xl,
         padding: SPACE.xxl,
         marginBottom: SPACE.xl,
-        boxShadow: "0 18px 50px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.035)",
+        boxShadow: `0 0 0 4px ${T.glow || "transparent"}`,
       }}
     >
-      <div style={{ fontSize: FONT.lg, color: COLOR.text, fontWeight: 900, letterSpacing: 1.4, marginBottom: SPACE.xl }}>
-        {initial ? "Edit Matchup Plan" : "New Matchup Plan"}
+      <div style={{ fontSize: FONT.xl, color: COLOR.text, fontWeight: 700, letterSpacing: -0.2, marginBottom: SPACE.xl }}>
+        {initial ? "Edit matchup plan" : "New matchup plan"}
       </div>
       <div className="matchup-editor-top" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 300px", gap: SPACE.xxl, marginBottom: SPACE.xl }}>
         <div style={{ display: "flex", flexDirection: "column", gap: SPACE.lg }}>
@@ -1640,7 +1612,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, current
                 ))}
               </div>
               <div style={{ textAlign: "center" }}>
-                <div style={{ fontSize: FONT.lg, color: COLOR.text, fontFamily: FONT_FAMILY.display, fontWeight: 900 }}>
+                <div style={{ fontSize: FONT.lg, color: COLOR.text, fontFamily: FONT_FAMILY.display, fontWeight: 700 }}>
                   {selectedLegends.length === 1 ? getLegendTitle(selectedLegends[0]) : `${selectedLegends.length} Legends`}
                 </div>
                 <div style={{ fontSize: FONT.sm, color: COLOR.textMuted, fontFamily: FONT_FAMILY.display, marginTop: SPACE.xxs, lineHeight: 1.4 }}>
@@ -1676,7 +1648,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, current
           padding: `0 ${SPACE.xxs}px`,
         }}
       >
-        <span style={{ fontSize: FONT.sm, color: COLOR.textSoft, letterSpacing: 1.4, textTransform: "uppercase", fontWeight: 700 }}>
+        <span style={{ fontSize: FONT.sm, color: COLOR.textSoft, letterSpacing: 0.5, textTransform: "uppercase", fontWeight: 700 }}>
           Going first / default plan
         </span>
         <span style={{ fontSize: FONT.xs, color: COLOR.textFaint, fontFamily: FONT_FAMILY.body }}>
@@ -1693,7 +1665,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, current
               marginBottom: SPACE.md,
               fontFamily: FONT_FAMILY.display,
               textTransform: "uppercase",
-              letterSpacing: 1.5,
+              letterSpacing: 0.5,
             }}
           >
             Take OUT (from Main Deck)
@@ -1708,7 +1680,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, current
               marginBottom: SPACE.md,
               fontFamily: FONT_FAMILY.display,
               textTransform: "uppercase",
-              letterSpacing: 1.5,
+              letterSpacing: 0.5,
             }}
           >
             Bring IN (from Sideboard)
@@ -1755,7 +1727,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, current
           {includeGoingSecond ? "✓" : ""}
         </span>
         <span style={{ flex: 1 }}>
-          <span style={{ display: "block", fontSize: FONT.sm, fontWeight: 700, letterSpacing: 0.8 }}>
+          <span style={{ display: "block", fontSize: FONT.md, fontWeight: 600 }}>
             Add a different plan when going second
           </span>
           <span style={{ display: "block", marginTop: SPACE.xxs, fontSize: FONT.xs, color: COLOR.textSubtle, fontFamily: FONT_FAMILY.body, fontWeight: 400 }}>
@@ -1775,7 +1747,7 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, current
             border: `1px solid ${T.border || COLOR.borderSubtle}`,
           }}
         >
-          <div style={{ marginBottom: SPACE.md, fontSize: FONT.sm, color: T.accent || COLOR.gold, letterSpacing: 1.5, textTransform: "uppercase", fontWeight: 700 }}>
+          <div style={{ marginBottom: SPACE.md, fontSize: FONT.sm, color: T.accent || COLOR.gold, letterSpacing: 0.5, textTransform: "uppercase", fontWeight: 700 }}>
             Going second
           </div>
           <div className="matchup-editor-swaps" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: SPACE.xl }}>
@@ -1816,10 +1788,10 @@ function MatchupEditor({ mainDeck, sideboard, onSave, onCancel, initial, current
           style={{
             ...BS,
             background: T.gradient || "linear-gradient(135deg,#8b0000,#c0392b)",
-            border: `1px solid ${T.borderBright || "#e74c3c55"}`,
+            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)",
           }}
         >
-          Save Matchup
+          Save matchup
         </button>
       </div>
     </div>
@@ -1841,23 +1813,38 @@ const swapCellStyle = (T, withDivider) => ({
   gap: SPACE.sm,
   alignContent: "center",
   alignItems: "center",
-  borderLeft: withDivider ? `1px solid ${T.border || COLOR.borderFaint}` : undefined,
+  borderLeft: withDivider ? `1px solid ${COLOR.borderFaint}` : undefined,
 });
 
 const iconButtonStyle = (tint) => ({
-  background: `${tint}24`,
-  border: `1px solid ${tint}40`,
-  borderRadius: RADIUS.sm,
+  width: 30,
+  height: 30,
+  display: "grid",
+  placeItems: "center",
+  background: COLOR.surface,
+  border: `1px solid ${COLOR.borderSubtle}`,
+  borderRadius: RADIUS.md,
   cursor: "pointer",
-  padding: `${SPACE.xs}px ${SPACE.md}px`,
-  fontSize: FONT.md,
-  color: COLOR.text,
+  padding: 0,
+  color: tint,
 });
+
+function Icon({ name, size = 15 }) {
+  const paths = {
+    edit: "M4 20h4L18.5 9.5a2.12 2.12 0 0 0-3-3L5 17v3z M13.5 6.5l3 3",
+    trash: "M4 7h16 M10 11v6 M14 11v6 M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12 M9 7V4h6v3",
+  };
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={paths[name]} />
+    </svg>
+  );
+}
 
 function MatchupTableHeader({ theme, variant = "editor" }) {
   const T = theme || {};
   const { columns } = MATCHUP_ROW_VARIANTS[variant];
-  const label = { fontSize: FONT.xs, letterSpacing: 2, padding: `${SPACE.md}px ${SPACE.lg}px` };
+  const label = { fontSize: FONT.xs, fontWeight: 600, letterSpacing: 0.4, textTransform: "uppercase", padding: `${SPACE.md}px ${SPACE.lg}px` };
 
   return (
     <div
@@ -1865,13 +1852,13 @@ function MatchupTableHeader({ theme, variant = "editor" }) {
       style={{
         display: "grid",
         gridTemplateColumns: columns,
-        borderBottom: `1px solid ${T.borderBright || COLOR.borderSubtle}`,
-        background: T.glow,
+        borderBottom: `1px solid ${COLOR.borderSubtle}`,
+        background: "rgba(255,255,255,0.02)",
       }}
     >
-      <div style={{ ...label, color: T.accent || COLOR.gold }}>{variant === "editor" ? "MATCHUP" : ""}</div>
-      <div style={{ ...label, color: COLOR.out }}>TAKE OUT</div>
-      <div style={{ ...label, color: COLOR.in, borderLeft: `1px solid ${T.border || COLOR.borderFaint}` }}>BRING IN</div>
+      <div style={{ ...label, color: COLOR.textSubtle }}>{variant === "editor" ? "Matchup" : ""}</div>
+      <div style={{ ...label, color: COLOR.out }}>Take out</div>
+      <div style={{ ...label, color: COLOR.in, borderLeft: `1px solid ${COLOR.borderFaint}` }}>Bring in</div>
     </div>
   );
 }
@@ -1890,13 +1877,11 @@ function MatchupRow({ m, idx, onEdit, onDelete, currentDeckLegend, theme, varian
   const legendLabel = matchupLegends.map(getLegendTitle).join(" / ");
   const goingSecond = getGoingSecondPlan(m);
   const showGoingSecond = hasGoingSecondPlan(m);
-  const divider = `1px solid ${T.border || COLOR.borderFaint}`;
+  const divider = `1px solid ${COLOR.borderFaint}`;
   const ellipsis = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 
   const rowBg = isEditor
-    ? idx % 2 === 0
-      ? `linear-gradient(90deg,${T.glow || "rgba(255,255,255,0.018)"},rgba(255,255,255,0.012))`
-      : "rgba(0,0,0,0.08)"
+    ? "transparent"
     : idx % 2 === 0
       ? "rgba(255,255,255,0.012)"
       : "transparent";
@@ -1934,7 +1919,23 @@ function MatchupRow({ m, idx, onEdit, onDelete, currentDeckLegend, theme, varian
               {legendLabel}
             </div>
           )}
-          <div style={{ fontSize: FONT.sm, color: MATCHUP_COLOR[m.type], marginTop: SPACE.xxs, letterSpacing: 0.4 }}>{m.type}</div>
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              marginTop: SPACE.xs,
+              padding: `1px ${SPACE.sm}px`,
+              borderRadius: RADIUS.pill,
+              fontSize: FONT.xs,
+              fontWeight: 500,
+              color: MATCHUP_COLOR[m.type],
+              background: `${MATCHUP_COLOR[m.type] || "#888888"}1a`,
+            }}
+          >
+            <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor" }} />
+            {String(m.type || "").replace(/ Matchup$/, "")}
+          </div>
           {!isEditor && m.notes && (
             <div style={{ fontSize: FONT.sm, color: COLOR.textMuted, fontFamily: FONT_FAMILY.body, marginTop: SPACE.xs, lineHeight: 1.4 }}>
               {m.notes}
@@ -1951,11 +1952,11 @@ function MatchupRow({ m, idx, onEdit, onDelete, currentDeckLegend, theme, varian
         <SwapBadges cards={m.in} isOut={false} />
         {isEditor && (
           <div style={{ marginLeft: "auto", display: "flex", gap: SPACE.xs, alignSelf: "center" }}>
-            <button onClick={() => onEdit(idx)} title="Edit matchup" aria-label="Edit matchup" style={iconButtonStyle("#3498db")}>
-              ✏️
+            <button onClick={() => onEdit(idx)} title="Edit matchup" aria-label="Edit matchup" style={iconButtonStyle(COLOR.textSoft)}>
+              <Icon name="edit" />
             </button>
-            <button onClick={() => onDelete(idx)} title="Delete matchup" aria-label="Delete matchup" style={iconButtonStyle(COLOR.danger)}>
-              🗑️
+            <button onClick={() => onDelete(idx)} title="Delete matchup" aria-label="Delete matchup" style={iconButtonStyle(COLOR.dangerText)}>
+              <Icon name="trash" />
             </button>
           </div>
         )}
@@ -1973,7 +1974,7 @@ function MatchupRow({ m, idx, onEdit, onDelete, currentDeckLegend, theme, varian
           }}
         >
           <div style={{ padding: `${SPACE.md}px ${SPACE.lg}px`, display: "flex", alignItems: "center", gap: SPACE.md }}>
-            <span style={{ color: T.accent || COLOR.gold, fontSize: FONT.xs, fontWeight: 700, letterSpacing: 1.2, textTransform: "uppercase" }}>
+            <span style={{ color: T.accent || COLOR.gold, fontSize: FONT.xs, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase" }}>
               Going second
             </span>
             {isEditor && (
@@ -2158,9 +2159,9 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
         position: "relative",
         overflow: "hidden",
         fontFamily: FONT_FAMILY.display,
-        border: `1.5px solid ${T.borderBright || "rgba(255,80,30,0.18)"}`,
+        border: `1px solid ${COLOR.borderStrong}`,
         borderRadius: RADIUS.xl,
-        boxShadow: `0 28px 80px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.04)`,
+        boxShadow: `0 24px 64px rgba(0,0,0,0.5)`,
       }}
     >
       {bgCard?.imageUrl && (
@@ -2229,8 +2230,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
                         height: 7,
                         borderRadius: "50%",
                         background: c.border,
-                        boxShadow: `0 0 4px ${c.border}99`,
-                        opacity: 0.8,
+                        opacity: 0.85,
                       }}
                     />
                   ));
@@ -2240,33 +2240,34 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
           <h1
             style={{
               margin: `0 0 ${SPACE.xxs}px`,
-              fontSize: FONT.display,
+              fontSize: FONT.display + 4,
               fontWeight: 900,
+              fontFamily: FONT_FAMILY.brand,
               color: COLOR.text,
-              letterSpacing: 2.8,
-              textShadow: `0 0 28px ${T.glow || "rgba(255,100,50,0.38)"}`,
+              letterSpacing: 0.5,
+              lineHeight: 1.1,
             }}
           >
             {deckName || "Deck Name"}
           </h1>
-          <h2 style={{ margin: 0, fontSize: FONT.base, fontWeight: 700, color: T.accent || COLOR.gold, letterSpacing: 5, opacity: 0.8 }}>
-            Sideboard Quick Guide
+          <h2 style={{ margin: `${SPACE.xs}px 0 0`, fontSize: FONT.sm, fontWeight: 600, color: T.accent || COLOR.gold, letterSpacing: 2, textTransform: "uppercase" }}>
+            Sideboard quick guide
           </h2>
         </div>
 
         <div
           style={{
             height: 1,
-            background: `linear-gradient(90deg,transparent,${T.primary || "rgba(255,100,50,0.28)"},transparent)`,
+            background: COLOR.borderSubtle,
             margin: `${SPACE.md}px 28px ${SPACE.lg}px`,
           }}
         />
 
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 330px" }}>
-          <div style={{ borderRight: `1px solid ${T.border || "rgba(255,255,255,0.05)"}` }}>
+          <div style={{ borderRight: `1px solid ${COLOR.borderFaint}` }}>
             <div style={{ padding: `${SPACE.md}px ${SPACE.xl}px ${SPACE.md}px`, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: FONT.lg, fontWeight: 900, color: COLOR.text, letterSpacing: 1.4 }}>Sideboarding</span>
-              <span style={{ fontSize: FONT.xs, color: T.accent || COLOR.textSubtle, letterSpacing: 1 }}>{matchups.length} MATCHUPS</span>
+              <span style={{ fontSize: FONT.lg, fontWeight: 700, color: COLOR.text, letterSpacing: 0.5 }}>Sideboarding</span>
+              <span style={{ fontSize: FONT.xs, color: COLOR.textSubtle, fontWeight: 500 }}>{matchups.length} matchup{matchups.length === 1 ? "" : "s"}</span>
             </div>
             <MatchupTableHeader theme={T} variant="preview" />
 
@@ -2284,7 +2285,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
               <div style={{ display: "flex", gap: SPACE.lg, justifyContent: "center" }}>
                 {legCard && (
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: SPACE.xs }}>
-                    <div style={{ fontSize: FONT.xxs, color: T.accent || COLOR.gold, letterSpacing: 2.2, textTransform: "uppercase", fontWeight: 700 }}>
+                    <div style={{ fontSize: FONT.xxs, color: T.accent || COLOR.gold, letterSpacing: 0.5, textTransform: "uppercase", fontWeight: 700 }}>
                       Legend
                     </div>
                     <CardImage framed name={legCard.name} wantedType="Legend" w={126} h={176} />
@@ -2296,7 +2297,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
 
                 {cmpCard && (
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: SPACE.xs }}>
-                    <div style={{ fontSize: FONT.xxs, color: COLOR.champion, letterSpacing: 2.2, textTransform: "uppercase", fontWeight: 700 }}>
+                    <div style={{ fontSize: FONT.xxs, color: COLOR.champion, letterSpacing: 0.5, textTransform: "uppercase", fontWeight: 700 }}>
                       Champion
                     </div>
                     <CardImage framed name={cmpCard.name} wantedType="Champion" w={126} h={176} />
@@ -2310,7 +2311,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
 
             {battlefields.length > 0 && (
               <div>
-                <div style={{ fontSize: FONT.md, fontWeight: 900, color: T.accent || COLOR.text, letterSpacing: 1.4, marginBottom: SPACE.sm }}>
+                <div style={{ fontSize: FONT.md, fontWeight: 700, color: T.accent || COLOR.text, letterSpacing: 0.5, marginBottom: SPACE.sm }}>
                   Battlefields
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: SPACE.sm, alignItems: "center" }}>
@@ -2323,7 +2324,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
 
             {runes.length > 0 && (
               <div>
-                <div style={{ fontSize: FONT.md, fontWeight: 900, color: T.accent || COLOR.text, letterSpacing: 1.4, marginBottom: SPACE.sm }}>
+                <div style={{ fontSize: FONT.md, fontWeight: 700, color: T.accent || COLOR.text, letterSpacing: 0.5, marginBottom: SPACE.sm }}>
                   Runes
                 </div>
                 {runes.map((r, i) => (
@@ -2345,7 +2346,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
           }}
         >
           {author && <div style={{ fontSize: FONT.sm, color: T.accent || COLOR.textSubtle, opacity: 0.82 }}>Prepared by {author}</div>}
-          <div style={{ fontSize: FONT.xs, color: COLOR.textFaint, letterSpacing: 1.1 }}>RIFTBOUND MATCHUP GUIDE</div>
+          <div style={{ fontSize: FONT.xs, color: COLOR.textFaint, letterSpacing: 0.5 }}>RIFTBOUND MATCHUP GUIDE</div>
         </div>
       </div>
     </div>
@@ -2359,11 +2360,10 @@ function DeckPreviewSection({ title, meta, color, theme, children }) {
   return (
     <section
       style={{
-        background: "linear-gradient(145deg,rgba(255,255,255,0.035),rgba(0,0,0,0.18))",
-        border: `1px solid ${T.border || COLOR.borderSubtle}`,
+        background: COLOR.panel,
+        border: `1px solid ${COLOR.borderSubtle}`,
         borderRadius: RADIUS.lg,
         padding: SPACE.xl,
-        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.035), 0 10px 28px rgba(0,0,0,0.16)`,
       }}
     >
       <div
@@ -2373,22 +2373,19 @@ function DeckPreviewSection({ title, meta, color, theme, children }) {
           justifyContent: "space-between",
           gap: SPACE.lg,
           marginBottom: SPACE.lg,
-          paddingBottom: 9,
-          borderBottom: `1px solid ${T.border || "rgba(255,255,255,0.07)"}`,
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: SPACE.md }}>
           <span
             style={{
-              width: 7,
-              height: 7,
+              width: 8,
+              height: 8,
               borderRadius: "50%",
               background: color,
-              boxShadow: `0 0 10px ${color}`,
               flexShrink: 0,
             }}
           />
-          <span style={{ fontSize: FONT.md, fontWeight: 900, color: COLOR.text, letterSpacing: 1.8, textTransform: "uppercase" }}>
+          <span style={{ fontSize: FONT.base, fontWeight: 600, color: COLOR.text }}>
             {title}
           </span>
         </div>
@@ -2397,12 +2394,11 @@ function DeckPreviewSection({ title, meta, color, theme, children }) {
             style={{
               padding: `${SPACE.xxs}px ${SPACE.md}px`,
               borderRadius: RADIUS.pill,
-              background: `${color}18`,
-              border: `1px solid ${color}40`,
-              color,
+              background: COLOR.surface,
+              border: `1px solid ${COLOR.borderSubtle}`,
+              color: COLOR.textMuted,
               fontSize: FONT.xs,
-              fontWeight: 700,
-              letterSpacing: 0.8,
+              fontWeight: 500,
             }}
           >
             {meta}
@@ -2444,7 +2440,7 @@ function DeckPreviewCardTile({ card, theme, sideboard = false }) {
             border: `1px solid ${accent}88`,
             color: accent,
             fontSize: FONT.sm,
-            fontWeight: 900,
+            fontWeight: 700,
             boxShadow: "0 2px 8px rgba(0,0,0,0.65)",
           }}
         >
@@ -2498,16 +2494,16 @@ function DeckPreviewFeatureCard({ entry, type, theme }) {
         gap: SPACE.xl,
         padding: SPACE.lg,
         borderRadius: RADIUS.lg,
-        background: `linear-gradient(135deg,${T.glow || "rgba(255,120,60,0.1)"},rgba(0,0,0,0.22))`,
-        border: `1px solid ${isLegend ? T.borderBright || "rgba(255,160,80,0.3)" : "rgba(185,182,239,0.25)"}`,
+        background: isLegend ? `linear-gradient(135deg,${T.glow || "rgba(255,120,60,0.1)"},transparent 60%), ${COLOR.panel}` : COLOR.panel,
+        border: `1px solid ${COLOR.borderSubtle}`,
       }}
     >
       <CardImage framed name={entry.name} wantedType={type} w={126} h={176} />
       <div style={{ minWidth: 0 }}>
-        <div style={{ color: accent, fontSize: FONT.xs, letterSpacing: 2.3, textTransform: "uppercase", marginBottom: SPACE.sm }}>
+        <div style={{ color: accent, fontSize: FONT.xs, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: SPACE.sm }}>
           {type}
         </div>
-        <div style={{ color: COLOR.text, fontSize: FONT.xl, fontWeight: 900, lineHeight: 1.15, letterSpacing: 0.6 }}>
+        <div style={{ color: COLOR.text, fontSize: FONT.xl + 4, fontWeight: 700, lineHeight: 1.15, letterSpacing: -0.3 }}>
           {character || entry.name}
         </div>
         {subtitle && (
@@ -2550,15 +2546,13 @@ function DeckPreview({ parsed, theme }) {
           alignItems: "center",
           justifyContent: "space-between",
           gap: SPACE.xl,
-          padding: `${SPACE.xl}px ${SPACE.xl}px`,
-          borderRadius: RADIUS.lg,
-          background: `linear-gradient(120deg,${T.glow || "rgba(255,120,60,0.12)"},rgba(255,255,255,0.025),rgba(0,0,0,0.18))`,
-          border: `1px solid ${T.borderBright || "rgba(255,150,80,0.25)"}`,
+          flexWrap: "wrap",
+          padding: `${SPACE.xs}px ${SPACE.xs}px`,
         }}
       >
-        <div style={{ padding: SPACE.lg, borderRadius: RADIUS.lg, background: "rgba(60,200,120,0.045)", border: "1px solid rgba(60,200,120,0.13)" }}>
-          <div style={{ color: COLOR.text, fontSize: FONT.xl, fontWeight: 900, letterSpacing: 1.4 }}>Deck Overview</div>
-          <div style={{ color: COLOR.textSubtle, fontSize: FONT.xs, marginTop: SPACE.xs, fontFamily: FONT_FAMILY.body }}>
+        <div>
+          <div style={{ color: COLOR.text, fontSize: FONT.xl, fontWeight: 700, letterSpacing: -0.2 }}>Deck overview</div>
+          <div style={{ color: COLOR.textSubtle, fontSize: FONT.sm, marginTop: SPACE.xs, fontFamily: FONT_FAMILY.body }}>
             Visual card breakdown and sideboard composition
           </div>
         </div>
@@ -2567,16 +2561,15 @@ function DeckPreview({ parsed, theme }) {
             <div
               key={label}
               style={{
-                minWidth: 57,
-                padding: `${SPACE.sm}px ${SPACE.md}px`,
-                textAlign: "center",
+                minWidth: 76,
+                padding: `${SPACE.md}px ${SPACE.lg}px`,
                 borderRadius: RADIUS.md,
-                background: "rgba(0,0,0,0.25)",
-                border: `1px solid ${T.border || COLOR.borderSubtle}`,
+                background: COLOR.panel,
+                border: `1px solid ${COLOR.borderSubtle}`,
               }}
             >
-              <div style={{ color: T.accent || COLOR.gold, fontSize: FONT.lg, fontWeight: 900 }}>{value}</div>
-              <div style={{ color: COLOR.textSubtle, fontSize: FONT.xxs, letterSpacing: 1.1, textTransform: "uppercase" }}>{label}</div>
+              <div style={{ color: COLOR.textSubtle, fontSize: FONT.xs, fontWeight: 500 }}>{label}</div>
+              <div style={{ color: COLOR.text, fontSize: FONT.xl, fontWeight: 700, fontVariantNumeric: "tabular-nums", marginTop: 2 }}>{value}</div>
             </div>
           ))}
         </div>
@@ -2861,7 +2854,7 @@ function LibraryCardTile({ card, count, section, canAdd, addTitle, onAdd, onRemo
               border: `1px solid ${T.accent || COLOR.gold}`,
               color: T.accent || COLOR.gold,
               fontSize: FONT.md,
-              fontWeight: 900,
+              fontWeight: 700,
             }}
           >
             ×{count}
@@ -2878,9 +2871,9 @@ function LibraryCardTile({ card, count, section, canAdd, addTitle, onAdd, onRemo
               background: "rgba(5,3,3,0.92)",
               color: COLOR.champion,
               fontSize: FONT.xxs,
-              fontWeight: 900,
+              fontWeight: 700,
               fontFamily: FONT_FAMILY.display,
-              letterSpacing: 1,
+              letterSpacing: 0.5,
             }}
           >
             CHAMPION
@@ -3098,7 +3091,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
     <div style={{ display: "flex", flexDirection: "column", gap: SPACE.lg }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: SPACE.lg, flexWrap: "wrap" }}>
         <div>
-          <h2 style={{ margin: 0, fontSize: FONT.xl, fontWeight: 900, letterSpacing: 2, color: COLOR.text }}>Card Library</h2>
+          <h2 style={{ margin: 0, fontSize: FONT.xl, fontWeight: 700, letterSpacing: 0.5, color: COLOR.text }}>Card Library</h2>
           <div style={{ marginTop: SPACE.xs, fontSize: FONT.sm, color: COLOR.textSubtle, fontFamily: FONT_FAMILY.body }}>
             Click a card to add it to your decklist · {filtered.length} of {allCardsArr.length} cards
           </div>
@@ -3253,7 +3246,7 @@ function CardLibrary({ deckText, setDeckText, parsed, legend, ready, theme }) {
       {filtered.length > limit && (
         <button
           onClick={() => setLimit((l) => l + LIBRARY_PAGE)}
-          style={{ ...BS, alignSelf: "center", padding: `${SPACE.md}px ${SPACE.xxl}px`, background: T.gradient, border: `1px solid ${T.borderBright}` }}
+          style={{ ...BS, alignSelf: "center", padding: `${SPACE.md}px ${SPACE.xxl}px`, background: T.gradient, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)" }}
         >
           Show more ({filtered.length - limit} left)
         </button>
@@ -3269,15 +3262,14 @@ const LS = {
   color: COLOR.textSubtle,
   marginBottom: SPACE.xs,
   fontFamily: FONT_FAMILY.display,
-  textTransform: "uppercase",
-  letterSpacing: 1.5,
+  fontWeight: 500,
 };
 const IS = {
   width: "100%",
-  background: "rgba(255,255,255,0.045)",
+  background: "rgba(255,255,255,0.03)",
   border: `1px solid ${COLOR.borderSubtle}`,
   borderRadius: RADIUS.md,
-  padding: `${SPACE.sm}px ${SPACE.md}px`,
+  padding: `${SPACE.md}px ${SPACE.lg}px`,
   color: COLOR.text,
   fontSize: FONT.base,
   fontFamily: FONT_FAMILY.display,
@@ -3285,13 +3277,14 @@ const IS = {
   boxSizing: "border-box",
 };
 const BS = {
-  padding: `${SPACE.sm}px ${SPACE.xl}px`,
+  padding: `${SPACE.md}px ${SPACE.xl}px`,
   borderRadius: RADIUS.md,
   cursor: "pointer",
   color: COLOR.text,
   fontSize: FONT.md,
   fontFamily: FONT_FAMILY.display,
-  fontWeight: 700,
+  fontWeight: 600,
+  lineHeight: 1.2,
   border: "none",
 };
 
@@ -3300,21 +3293,19 @@ function Box({ title, children, theme }) {
   return (
     <div
       style={{
-        background: T.bgPanel || "rgba(13,2,2,0.88)",
-        border: `1px solid ${T.border || "rgba(255,80,30,0.1)"}`,
+        background: COLOR.panel,
+        border: `1px solid ${COLOR.borderSubtle}`,
         borderRadius: RADIUS.lg,
-        padding: SPACE.lg,
+        padding: SPACE.xl,
       }}
     >
       {title && (
         <h3
           style={{
             margin: `0 0 ${SPACE.lg}px`,
-            fontSize: FONT.xs,
-            fontWeight: 900,
-            color: T.accent || COLOR.gold,
-            letterSpacing: 2.5,
-            textTransform: "uppercase",
+            fontSize: FONT.md,
+            fontWeight: 600,
+            color: COLOR.text,
           }}
         >
           {title}
@@ -3486,11 +3477,12 @@ function FileMenu({ theme, status, onSave, onExport, onImport, onClear }) {
           display: "flex",
           alignItems: "center",
           gap: SPACE.sm,
+          padding: `${SPACE.sm}px ${SPACE.lg}px`,
           background: open ? COLOR.surfaceHover : COLOR.surface,
-          border: `1px solid ${open ? theme.borderBright : COLOR.borderSubtle}`,
+          border: `1px solid ${open ? COLOR.borderStrong : COLOR.borderSubtle}`,
         }}
       >
-        File <span style={{ fontSize: FONT.xs, opacity: 0.7 }}>▾</span>
+        File <span style={{ fontSize: FONT.xs, opacity: 0.6 }}>▾</span>
       </button>
 
       {open && (
@@ -3503,9 +3495,9 @@ function FileMenu({ theme, status, onSave, onExport, onImport, onClear }) {
             zIndex: 50,
             minWidth: 220,
             padding: SPACE.xs,
-            borderRadius: RADIUS.md,
+            borderRadius: RADIUS.lg,
             background: COLOR.menuBg,
-            border: `1px solid ${theme.borderBright}`,
+            border: "none",
             boxShadow: SHADOW.menu,
           }}
         >
@@ -3563,8 +3555,8 @@ function ViewTabs({ tab, setTab, theme }) {
         display: "flex",
         gap: SPACE.xxs,
         padding: SPACE.xxs,
-        borderRadius: RADIUS.md,
-        background: "rgba(0,0,0,0.25)",
+        borderRadius: RADIUS.md + 2,
+        background: "rgba(255,255,255,0.04)",
         border: `1px solid ${COLOR.borderSubtle}`,
       }}
     >
@@ -3581,10 +3573,10 @@ function ViewTabs({ tab, setTab, theme }) {
             onClick={() => setTab(key)}
             style={{
               ...BS,
-              minWidth: 96,
-              letterSpacing: 1,
-              background: active ? theme.gradient : "transparent",
-              border: `1px solid ${active ? theme.borderBright : "transparent"}`,
+              minWidth: 92,
+              padding: `${SPACE.sm}px ${SPACE.xl}px`,
+              background: active ? "rgba(255,255,255,0.1)" : "transparent",
+              boxShadow: active ? "0 1px 2px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.06)" : "none",
               color: active ? COLOR.text : COLOR.textMuted,
             }}
           >
@@ -3611,14 +3603,14 @@ function RunePills({ runes }) {
               display: "flex",
               alignItems: "center",
               gap: SPACE.xs,
-              background: `${c.bg}cc`,
-              border: `1px solid ${c.border}55`,
+              background: COLOR.surface,
+              border: `1px solid ${COLOR.borderSubtle}`,
               borderRadius: RADIUS.pill,
-              padding: `2px ${SPACE.md}px`,
+              padding: `3px ${SPACE.md}px 3px ${SPACE.sm}px`,
             }}
           >
-            <div style={{ width: 8, height: 8, borderRadius: "50%", background: c.border, boxShadow: `0 0 4px ${c.border}` }} />
-            <span style={{ fontSize: FONT.xs, color: c.text, fontFamily: FONT_FAMILY.display }}>
+            <div style={{ width: 8, height: 8, borderRadius: "50%", background: c.border }} />
+            <span style={{ fontSize: FONT.xs, color: COLOR.textSoft, fontWeight: 500, fontFamily: FONT_FAMILY.display }}>
               {r.count} {domain}
             </span>
           </div>
@@ -3852,25 +3844,42 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell" style={{ minHeight:"100vh",  position: "relative", overflow: "hidden", background: theme.backgroundGradient || theme.bg, color:COLOR.text, fontFamily:"'Cinzel',serif" }}>
+    <div className="app-shell" style={{ minHeight:"100vh",  position: "relative", overflow: "hidden", background: theme.backgroundGradient || theme.bg, backgroundAttachment: "fixed", color:COLOR.text, fontFamily: FONT_FAMILY.body }}>
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700;900&family=Crimson+Text:ital,wght@0,400;0,600;1,400&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&family=Cinzel:wght@700;900&display=swap');
         *{box-sizing:border-box}
-        input,select,textarea{color:#fff!important}
+        html,body{margin:0;background:${COLOR.bg}}
+        body{
+          font-family:${FONT_FAMILY.body};
+          -webkit-font-smoothing:antialiased;
+          -moz-osx-font-smoothing:grayscale;
+          text-rendering:optimizeLegibility;
+          font-feature-settings:"cv11","ss01";
+        }
+        ::selection{background:${theme.glow.replace(/[\d.]+\)$/, "0.45)")}}
+        input,select,textarea{color:${COLOR.text}!important;transition:border-color .15s,box-shadow .15s,background .15s}
+        input:hover,select:hover,textarea:hover{border-color:${COLOR.borderStrong}!important}
+        input:focus,select:focus,textarea:focus{border-color:${theme.borderBright}!important;box-shadow:0 0 0 3px ${theme.glow}!important;background:rgba(255,255,255,0.045)!important}
         input::placeholder,textarea::placeholder{color:${COLOR.placeholder}!important}
         select option{background:${COLOR.menuBg};color:${COLOR.text}}
-        .file-menu-item:hover,.file-menu-item:focus-visible{background:${COLOR.surfaceHover}!important;outline:none}
-        button:focus-visible{outline:2px solid ${theme.accent};outline-offset:2px}
-        ::-webkit-scrollbar{width:5px;height:5px}
-        ::-webkit-scrollbar-track{background:${theme.bg}}
-        ::-webkit-scrollbar-thumb{background:${theme.scrollThumb};border-radius:3px}
+        button{transition:background .15s,border-color .15s,color .15s,filter .15s,transform .1s}
+        button:hover:not(:disabled){filter:brightness(1.12)}
+        button:active:not(:disabled){transform:translateY(1px)}
+        button:disabled{cursor:not-allowed;opacity:.5}
+        .file-menu-item:hover,.file-menu-item:focus-visible{background:${COLOR.surfaceHover}!important;outline:none;filter:none!important}
+        button:focus-visible,a:focus-visible{outline:2px solid ${theme.accent};outline-offset:2px}
+        ::-webkit-scrollbar{width:10px;height:10px}
+        ::-webkit-scrollbar-track{background:transparent}
+        ::-webkit-scrollbar-thumb{background:${theme.scrollThumb};border-radius:999px;border:3px solid transparent;background-clip:padding-box}
+        ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,0.24);background-clip:padding-box;border:3px solid transparent}
+        *{scrollbar-width:thin;scrollbar-color:${theme.scrollThumb} transparent}
         @keyframes spin{to{transform:rotate(360deg)}}
 
         .editor-sidebar{
           position:sticky;
-          top:16px;
+          top:80px;
           align-self:start;
-          max-height:calc(100vh - 32px);
+          max-height:calc(100vh - 96px);
           overflow-y:auto;
           padding-right:4px;
         }
@@ -3897,6 +3906,7 @@ export default function App() {
 
         @media(max-width:760px){
           .topbar-shell{
+            position:relative!important;
             grid-template-columns:1fr!important;
             justify-items:start;
           }
@@ -4251,9 +4261,9 @@ export default function App() {
             height: "100%",
             objectFit: "cover",
             objectPosition: "top center",
-            opacity: 0.08,
-            filter: "blur(4px) saturate(1.3)",
-            transform: "scale(1.1)",
+            opacity: 0.05,
+            filter: "blur(28px) saturate(1.2)",
+            transform: "scale(1.15)",
             pointerEvents: "none",
             zIndex: 0,
           }}
@@ -4263,19 +4273,43 @@ export default function App() {
       <header
         className="topbar-shell"
         style={{
-          position: "relative",
+          position: "sticky",
+          top: 0,
           zIndex: 10,
           background: theme.topbar,
-          borderBottom: `1px solid ${theme.border}`,
-          padding: `${SPACE.md}px ${SPACE.xxl}px`,
+          backdropFilter: "saturate(160%) blur(14px)",
+          WebkitBackdropFilter: "saturate(160%) blur(14px)",
+          borderBottom: `1px solid ${COLOR.borderSubtle}`,
+          padding: `${SPACE.lg}px ${SPACE.xxl}px`,
           display: "grid",
           gridTemplateColumns: "1fr auto 1fr",
           alignItems: "center",
           gap: SPACE.lg,
         }}
       >
-        <div style={{ fontWeight: 900, fontSize: FONT.lg, letterSpacing: 3, color: COLOR.gold, whiteSpace: "nowrap" }}>
-          ⚔️ RIFTBOUND GUIDE BUILDER
+        <div style={{ display: "flex", alignItems: "center", gap: SPACE.md, whiteSpace: "nowrap" }}>
+          <div
+            aria-hidden="true"
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: RADIUS.md,
+              display: "grid",
+              placeItems: "center",
+              background: theme.gradient,
+              boxShadow: `0 0 0 1px ${theme.borderBright}, 0 4px 14px ${theme.glow}`,
+              fontFamily: FONT_FAMILY.brand,
+              fontWeight: 700,
+              fontSize: FONT.lg,
+              color: COLOR.text,
+            }}
+          >
+            R
+          </div>
+          <div style={{ lineHeight: 1.15 }}>
+            <div style={{ fontWeight: 700, fontSize: FONT.base, color: COLOR.text, letterSpacing: -0.1 }}>Riftbound</div>
+            <div style={{ fontSize: FONT.xs, color: COLOR.textSubtle, fontWeight: 500 }}>Sideboard guide builder</div>
+          </div>
         </div>
 
         <ViewTabs tab={tab} setTab={setTab} theme={theme} />
@@ -4365,16 +4399,15 @@ export default function App() {
                     ...IS,
                     resize: "vertical",
                     fontFamily: FONT_FAMILY.mono,
-                    fontSize: FONT.md,
-                    lineHeight: 1.85,
-                    borderColor: theme.border,
+                    fontSize: FONT.sm + 1,
+                    lineHeight: 1.6,
                   }}
                 />
               </Box>
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: SPACE.lg }}>
-              <div style={{ display: "flex", gap: SPACE.md, padding: SPACE.xs, borderRadius: RADIUS.lg, background: "rgba(0,0,0,0.18)", border: `1px solid ${theme.border}` }}>
+              <div role="tablist" aria-label="Panel" style={{ display: "flex", gap: SPACE.xs, padding: SPACE.xs, borderRadius: RADIUS.lg, background: "rgba(255,255,255,0.03)", border: `1px solid ${COLOR.borderSubtle}` }}>
                 {[
                   ["deck", "Deck Preview"],
                   ["library", "Card Library"],
@@ -4382,14 +4415,17 @@ export default function App() {
                 ].map(([k, lbl]) => (
                   <button
                     key={k}
+                    role="tab"
+                    aria-selected={panel === k}
                     onClick={() => setPanel(k)}
                     style={{
                       ...BS,
                       fontSize: FONT.md,
                       flex: 1,
                       padding: `${SPACE.md}px ${SPACE.xl}px`,
-                      background: panel === k ? theme.gradient : COLOR.surface,
-                      border: `1px solid ${panel === k ? theme.borderBright : COLOR.borderSubtle}`,
+                      background: panel === k ? "rgba(255,255,255,0.09)" : "transparent",
+                      boxShadow: panel === k ? "0 1px 2px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.06)" : "none",
+                      color: panel === k ? COLOR.text : COLOR.textMuted,
                     }}
                   >
                     {lbl}
@@ -4397,11 +4433,7 @@ export default function App() {
                 ))}
               </div>
 
-              {panel === "deck" && (
-                <Box theme={theme}>
-                  <DeckPreview parsed={parsed} theme={theme} />
-                </Box>
-              )}
+              {panel === "deck" && <DeckPreview parsed={parsed} theme={theme} />}
 
               {panel === "library" && (
                 <Box theme={theme}>
@@ -4417,15 +4449,12 @@ export default function App() {
                       justifyContent: "space-between",
                       alignItems: "center",
                       gap: SPACE.xl,
-                      marginBottom: SPACE.xl,
-                      padding: `${SPACE.xl}px ${SPACE.xl}px`,
-                      borderRadius: RADIUS.lg,
-                      background: `linear-gradient(120deg,${theme.glow},rgba(255,255,255,0.02),rgba(0,0,0,0.18))`,
-                      border: `1px solid ${theme.borderBright}`,
+                      marginBottom: SPACE.lg,
+                      padding: `${SPACE.xs}px ${SPACE.xs}px`,
                     }}
                   >
                     <div>
-                      <h2 style={{ margin: 0, fontSize: FONT.xl, fontWeight: 900, letterSpacing: 2, color: COLOR.text }}>Sideboard Matchups</h2>
+                      <h2 style={{ margin: 0, fontSize: FONT.xl, fontWeight: 700, letterSpacing: -0.2, color: COLOR.text }}>Sideboard matchups</h2>
                       <div style={{ marginTop: SPACE.xs, fontSize: FONT.sm, color: COLOR.textSubtle, fontFamily: FONT_FAMILY.body }}>
                         Plan every swap before the match starts · {filteredMatchups.length === matchups.length ? matchups.length : `${filteredMatchups.length} of ${matchups.length}`} matchup{matchups.length === 1 ? "" : "s"}
                       </div>
@@ -4433,9 +4462,9 @@ export default function App() {
                     {editing === null && (
                       <button
                         onClick={() => setEditing("new")}
-                        style={{ ...BS, padding: `${SPACE.md}px ${SPACE.xl}px`, background: theme.gradient, border: `1px solid ${theme.borderBright}`, boxShadow: `0 8px 22px ${theme.glow}` }}
+                        style={{ ...BS, padding: `${SPACE.md}px ${SPACE.xl}px`, background: theme.gradient, boxShadow: `inset 0 1px 0 rgba(255,255,255,0.18), 0 4px 14px ${theme.glow}` }}
                       >
-                        + Add Matchup
+                        + Add matchup
                       </button>
                     )}
                   </div>
@@ -4449,10 +4478,6 @@ export default function App() {
                         gap: SPACE.md,
                         alignItems: "center",
                         marginBottom: SPACE.lg,
-                        padding: SPACE.md,
-                        borderRadius: RADIUS.lg,
-                        background: "rgba(0,0,0,0.2)",
-                        border: `1px solid ${theme.border}`,
                       }}
                     >
                       <input
@@ -4519,7 +4544,7 @@ export default function App() {
                       }}
                     >
                       <div style={{ fontSize: FONT.xxl, marginBottom: SPACE.md }}>⚔️</div>
-                      <div style={{ fontFamily: FONT_FAMILY.display, fontSize: FONT.md, letterSpacing: 1 }}>
+                      <div style={{ fontFamily: FONT_FAMILY.display, fontSize: FONT.md, letterSpacing: 0.5 }}>
                         Add your first matchup to get started
                       </div>
                     </div>
@@ -4527,12 +4552,11 @@ export default function App() {
                     <div
                       className="matchup-table-scroll"
                       style={{
-                        background: theme.bgPanel,
-                        border: `1px solid ${theme.border}`,
-                        borderRadius: RADIUS.xl,
+                        background: COLOR.panel,
+                        border: `1px solid ${COLOR.borderSubtle}`,
+                        borderRadius: RADIUS.lg,
                         overflowX: "auto",
                         overflowY: "hidden",
-                        boxShadow: "0 18px 48px rgba(0,0,0,0.22)",
                       }}
                     >
                       <MatchupTableHeader theme={theme} />
@@ -4579,18 +4603,23 @@ export default function App() {
                 alignItems: "center",
                 marginBottom: SPACE.xl,
                 flexWrap: "wrap",
-                padding: `${SPACE.lg}px ${SPACE.lg}px`,
+                padding: `${SPACE.md}px ${SPACE.md}px ${SPACE.md}px ${SPACE.xl}px`,
                 borderRadius: RADIUS.lg,
-                background: "rgba(0,0,0,0.18)",
-                border: `1px solid ${theme.border}`,
+                background: COLOR.panel,
+                border: `1px solid ${COLOR.borderSubtle}`,
               }}
             >
+              <div style={{ marginRight: "auto" }}>
+                <div style={{ fontSize: FONT.base, fontWeight: 600, color: COLOR.text }}>Export guide</div>
+                <div style={{ fontSize: FONT.sm, color: COLOR.textSubtle, marginTop: 2 }}>Share it as an image, or print a clean A4 sheet.</div>
+              </div>
+
               <button
                 onClick={() => window.print()}
                 style={{
                   ...BS,
-                  background: "rgba(255,255,255,0.07)",
-                  border: `1px solid ${theme.borderBright}`,
+                  background: COLOR.surface,
+                  border: `1px solid ${COLOR.borderStrong}`,
                   color: COLOR.text,
                   padding: `${SPACE.md}px ${SPACE.xl}px`,
                 }}
@@ -4599,21 +4628,16 @@ export default function App() {
                 Print / Save PDF
               </button>
 
-              <span style={{ fontSize: FONT.sm, color: COLOR.textSubtle, fontFamily: FONT_FAMILY.display, marginRight: "auto" }}>
-                Export a clean sideboard guide for sharing or printing
-              </span>
-
               <button
                 onClick={savePreviewAsPng}
                 disabled={savingPng}
                 style={{
                   ...BS,
                   background: theme.gradient,
-                  border: `1px solid ${theme.borderBright}`,
                   opacity: savingPng ? 0.65 : 1,
                   cursor: savingPng ? "wait" : "pointer",
                   padding: `${SPACE.md}px ${SPACE.xl}px`,
-                  boxShadow: `0 8px 24px ${theme.glow}`,
+                  boxShadow: `inset 0 1px 0 rgba(255,255,255,0.18), 0 4px 14px ${theme.glow}`,
                 }}
               >
                 {savingPng ? "Rendering PNG..." : "Save as PNG"}
