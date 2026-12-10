@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { toPng } from "html-to-image";
 import { getCodeFromDeck, getDeckFromCode } from "@piltoverarchive/riftbound-deck-codes";
+import { cloudEnabled, deleteGuideRemote, describeUser, signInWithDiscord, signOut, supabase, syncLibrary, upsertGuide } from "./cloud";
 
 // Card data comes straight from the maintained Riftbound card-data snapshot,
 // and images go through wsrv.nl (a free image CDN that sends CORS headers,
@@ -2016,6 +2017,14 @@ const iconButtonStyle = (tint) => ({
 });
 
 function Icon({ name, size = 15 }) {
+  if (name === "discord") {
+    // Discord logo, from Simple Icons (CC0).
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z" />
+      </svg>
+    );
+  }
   const paths = {
     edit: "M4 20h4L18.5 9.5a2.12 2.12 0 0 0-3-3L5 17v3z M13.5 6.5l3 3",
     trash: "M4 7h16 M10 11v6 M14 11v6 M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12 M9 7V4h6v3",
@@ -3598,7 +3607,8 @@ function loadGuideLibrary() {
       }
       const order = Object.keys(guides);
       if (order.length) {
-        return { activeId: guides[lib.activeId] ? lib.activeId : order[0], order, guides };
+        const deleted = lib.deleted && typeof lib.deleted === "object" ? lib.deleted : {};
+        return { activeId: guides[lib.activeId] ? lib.activeId : order[0], order, guides, deleted };
       }
     }
   } catch (err) {
@@ -3610,7 +3620,16 @@ function loadGuideLibrary() {
   const id = newGuideId();
   const legacy = loadGuideState();
   const first = legacy || sanitizeGuideState({});
-  return { activeId: id, order: [id], guides: { [id]: first } };
+  return { activeId: id, order: [id], guides: { [id]: first }, deleted: {} };
+}
+
+// Guide content without UI-only fields, used to decide whether something
+// was really edited (only real edits move `savedAt`, which decides which
+// copy wins when syncing between devices).
+function guideContentKey(state) {
+  if (!state) return "";
+  const { savedAt, tab, panel, ...content } = state;
+  return JSON.stringify(content);
 }
 
 function saveGuideLibrary(lib) {
@@ -3687,7 +3706,104 @@ function formatSavedAt(iso) {
     : date.toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
-function GuidesMenu({ guides, activeId, onSwitch, onNew, onDuplicate, onDelete, theme }) {
+function AccountMenu({ user, status, onSignIn, onSignOut, onSyncNow }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointer = (event) => {
+      if (ref.current && !ref.current.contains(event.target)) setOpen(false);
+    };
+    const onKey = (event) => event.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (!user) {
+    return (
+      <button
+        onClick={onSignIn}
+        title="Save your guides to your Discord account"
+        style={{ ...BS, display: "flex", alignItems: "center", gap: SPACE.sm, padding: `${SPACE.sm}px ${SPACE.lg}px`, background: "#5865F2", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.2)" }}
+      >
+        <Icon name="discord" size={16} />
+        Sign in
+      </button>
+    );
+  }
+
+  const statusColor = status.kind === "error" ? COLOR.dangerText : status.kind === "syncing" ? COLOR.textMuted : COLOR.good;
+
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={status.text}
+        style={{
+          ...BS,
+          display: "flex",
+          alignItems: "center",
+          gap: SPACE.sm,
+          padding: `${SPACE.xs}px ${SPACE.md}px ${SPACE.xs}px ${SPACE.xs}px`,
+          background: open ? COLOR.surfaceHover : COLOR.surface,
+          border: `1px solid ${open ? COLOR.borderStrong : COLOR.borderSubtle}`,
+        }}
+      >
+        <span style={{ position: "relative", display: "inline-flex" }}>
+          {user.avatar ? (
+            <img src={user.avatar} alt="" width={26} height={26} style={{ borderRadius: "50%", display: "block" }} />
+          ) : (
+            <span style={{ width: 26, height: 26, borderRadius: "50%", display: "grid", placeItems: "center", background: "#5865F2" }}>
+              <Icon name="discord" size={14} />
+            </span>
+          )}
+          <span style={{ position: "absolute", right: -1, bottom: -1, width: 9, height: 9, borderRadius: "50%", background: statusColor, border: `2px solid ${COLOR.menuBg}` }} />
+        </span>
+        <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{user.name}</span>
+      </button>
+
+      {open && (
+        <div role="menu" style={{ position: "absolute", right: 0, top: `calc(100% + ${SPACE.xs}px)`, zIndex: 50, width: 260, padding: SPACE.xs, borderRadius: RADIUS.lg, background: COLOR.menuBg, boxShadow: SHADOW.menu }}>
+          <div style={{ padding: `${SPACE.sm}px ${SPACE.md}px` }}>
+            <div style={{ fontSize: FONT.md, fontWeight: 600, color: COLOR.text }}>{user.name}</div>
+            <div style={{ display: "flex", alignItems: "center", gap: SPACE.xs, marginTop: SPACE.xxs, fontSize: FONT.xs, color: statusColor }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor" }} />
+              {status.text}
+            </div>
+          </div>
+          <div style={{ height: 1, margin: `${SPACE.xs}px 0`, background: COLOR.borderSubtle }} />
+          {[
+            ["Sync now", "Fetch changes from your other devices", onSyncNow],
+            ["Sign out", "Your guides stay saved in your account", onSignOut],
+          ].map(([label, hint, fn]) => (
+            <button
+              key={label}
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                fn();
+              }}
+              className="file-menu-item"
+              style={{ display: "block", width: "100%", textAlign: "left", padding: `${SPACE.sm}px ${SPACE.md}px`, borderRadius: RADIUS.sm, border: "none", background: "transparent", cursor: "pointer", fontFamily: FONT_FAMILY.display }}
+            >
+              <div style={{ fontSize: FONT.md, fontWeight: 600, color: COLOR.text }}>{label}</div>
+              <div style={{ fontSize: FONT.xs, color: COLOR.textSubtle, marginTop: SPACE.xxs }}>{hint}</div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GuidesMenu({ guides, activeId, onSwitch, onNew, onDuplicate, onDelete, theme, signedIn }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const active = guides.find((g) => g.id === activeId);
@@ -3814,7 +3930,11 @@ function GuidesMenu({ guides, activeId, onSwitch, onNew, onDuplicate, onDelete, 
             </button>
           ))}
           <div style={{ padding: `${SPACE.sm}px ${SPACE.md}px`, fontSize: FONT.xs, color: COLOR.textFaint, lineHeight: 1.4 }}>
-            Guides are saved automatically in this browser only.
+            {signedIn
+              ? "Guides are saved automatically to your Discord account."
+              : cloudEnabled
+                ? "Saved in this browser only. Sign in with Discord to keep them safe."
+                : "Guides are saved automatically in this browser only."}
           </div>
         </div>
       )}
@@ -4402,18 +4522,144 @@ export default function App() {
     setGuideList(guideSummaries(libraryRef.current));
   };
 
+  // Writes the editor into the library. Returns true if the content
+  // really changed (as opposed to just opening a guide or switching tabs).
+  const captureActiveGuide = () => {
+    const lib = libraryRef.current;
+    const prev = lib.guides[activeGuideId];
+    if (!prev) return false; // guide was just deleted
+    const edited = guideContentKey(prev) !== guideContentKey(currentGuideState);
+    lib.guides[activeGuideId] = edited ? currentGuideState : { ...currentGuideState, savedAt: prev.savedAt };
+    lib.activeId = activeGuideId;
+    return edited;
+  };
+
   useEffect(() => {
     const id = window.setTimeout(() => {
-      const lib = libraryRef.current;
-      if (!lib.guides[activeGuideId]) return; // guide was just deleted
-      lib.guides[activeGuideId] = currentGuideState;
-      lib.activeId = activeGuideId;
+      const edited = captureActiveGuide();
       persistLibrary();
-      setSaveStatus(`Autosaved at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+      if (edited) {
+        setSaveStatus(`Autosaved at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+        scheduleCloudPush(activeGuideId);
+      }
     }, 250);
 
     return () => window.clearTimeout(id);
   }, [currentGuideState, activeGuideId]);
+
+  // ── Cloud sync (Discord sign-in) ────────────────────────────────────────
+  const [cloudUser, setCloudUser] = useState(null);
+  const [cloudStatus, setCloudStatus] = useState({ kind: "idle", text: "Not synced yet" });
+  const pushTimers = useRef({});
+  const syncing = useRef(false);
+  const lastSync = useRef(0);
+  const cloudUserRef = useRef(null);
+  cloudUserRef.current = cloudUser;
+
+  const syncedNow = () =>
+    setCloudStatus({ kind: "ok", text: `Saved to your account · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` });
+  const syncFailed = (err) => {
+    console.error("[cloud]", err);
+    setCloudStatus({
+      kind: "error",
+      text: navigator.onLine ? "Couldn't reach the server — saved in this browser" : "Offline — saved in this browser",
+    });
+  };
+
+  function scheduleCloudPush(id) {
+    if (!cloudUserRef.current) return;
+    window.clearTimeout(pushTimers.current[id]);
+    pushTimers.current[id] = window.setTimeout(async () => {
+      const state = libraryRef.current.guides[id];
+      if (!state || !cloudUserRef.current) return;
+      setCloudStatus({ kind: "syncing", text: "Saving…" });
+      try {
+        await upsertGuide(id, state);
+        syncedNow();
+      } catch (err) {
+        syncFailed(err); // the next sync retries: our copy stays newer
+      }
+    }, 1200);
+  }
+
+  const runSync = async () => {
+    if (!cloudUserRef.current || syncing.current) return;
+    syncing.current = true;
+    lastSync.current = Date.now();
+    setCloudStatus({ kind: "syncing", text: "Syncing…" });
+    try {
+      captureActiveGuide();
+      const lib = libraryRef.current;
+      const { replaced, removed } = await syncLibrary(lib, sanitizeGuideState);
+
+      if (!lib.order.length) {
+        const fresh = newGuideId();
+        lib.guides[fresh] = blankGuideState(author);
+        lib.order = [fresh];
+      }
+      if (!lib.guides[activeGuideIdRef.current]) {
+        lib.activeId = lib.order[0];
+        openGuide(lib.activeId, lib.guides[lib.activeId]);
+      } else if (replaced.includes(activeGuideIdRef.current)) {
+        openGuide(activeGuideIdRef.current, lib.guides[activeGuideIdRef.current]);
+      }
+      persistLibrary();
+      syncedNow();
+      if (replaced.length || removed.length) setFlash("Guides updated from your account");
+    } catch (err) {
+      syncFailed(err);
+    } finally {
+      syncing.current = false;
+    }
+  };
+
+  const activeGuideIdRef = useRef(activeGuideId);
+  activeGuideIdRef.current = activeGuideId;
+  const runSyncRef = useRef(runSync);
+  runSyncRef.current = runSync;
+
+  useEffect(() => {
+    if (!supabase) return undefined;
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      const user = describeUser(session?.user);
+      cloudUserRef.current = user; // so the sync below sees it before re-render
+      setCloudUser(user);
+      if (event === "SIGNED_IN" || event === "INITIAL_SESSION") window.setTimeout(() => runSyncRef.current(), 0);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  // Pick up changes from other devices when coming back to the tab.
+  useEffect(() => {
+    if (!cloudEnabled) return undefined;
+    const onFocus = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastSync.current > 30000) runSyncRef.current();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    window.addEventListener("online", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+      window.removeEventListener("online", onFocus);
+    };
+  }, []);
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithDiscord();
+    } catch (err) {
+      console.error(err);
+      setFlash("Discord sign-in failed");
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut();
+    setCloudUser(null);
+    setCloudStatus({ kind: "idle", text: "Not synced yet" });
+    setFlash("Signed out — guides stay in this browser too");
+  };
 
   // Short-lived confirmation next to the File menu for explicit actions;
   // the menu footer keeps the latest status (including autosave).
@@ -4460,20 +4706,21 @@ export default function App() {
 
   const addGuide = (state) => {
     const lib = libraryRef.current;
-    lib.guides[activeGuideId] = currentGuideState; // keep the one we're leaving
+    captureActiveGuide(); // keep the one we're leaving
     const id = newGuideId();
     lib.guides[id] = state;
     lib.order.unshift(id);
     lib.activeId = id;
     persistLibrary();
     openGuide(id, state);
+    scheduleCloudPush(id);
     return id;
   };
 
   const switchGuide = (id) => {
     const lib = libraryRef.current;
     if (id === activeGuideId || !lib.guides[id]) return;
-    lib.guides[activeGuideId] = currentGuideState;
+    captureActiveGuide();
     lib.activeId = id;
     persistLibrary();
     openGuide(id, lib.guides[id]);
@@ -4496,6 +4743,8 @@ export default function App() {
 
     delete lib.guides[id];
     lib.order = lib.order.filter((x) => x !== id);
+    lib.deleted = { ...(lib.deleted || {}), [id]: new Date().toISOString() };
+    if (cloudUserRef.current) deleteGuideRemote(id).catch(syncFailed);
     if (!lib.order.length) {
       const fresh = newGuideId();
       lib.guides[fresh] = blankGuideState(author);
@@ -5044,7 +5293,11 @@ export default function App() {
             </span>
           )}
           <input ref={importRef} type="file" accept="application/json" onChange={importState} style={{ display: "none" }} />
+          {cloudEnabled && (
+            <AccountMenu user={cloudUser} status={cloudStatus} onSignIn={handleSignIn} onSignOut={handleSignOut} onSyncNow={runSync} />
+          )}
           <GuidesMenu
+            signedIn={Boolean(cloudUser)}
             guides={guideList}
             activeId={activeGuideId}
             onSwitch={switchGuide}
