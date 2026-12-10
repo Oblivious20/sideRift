@@ -1,7 +1,67 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { toPng } from "html-to-image";
 
-const PROXY_BASE = "http://localhost:3001";
+// Card data comes straight from the maintained Riftbound card-data snapshot,
+// and images go through wsrv.nl (a free image CDN that sends CORS headers,
+// which html-to-image needs for PNG export). No local server required.
+const CARD_DATA_URL =
+  "https://raw.githubusercontent.com/slimtreble/Riftbound-card-data/main/cards.json";
+const IMAGE_PROXY = "https://wsrv.nl/?url=";
+
+function toNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : value;
+}
+
+function parseCard(raw) {
+  return {
+    id: raw.id || "",
+    name: raw.name || "",
+    cleanName: raw.cleanName || raw.name || "",
+    publicCode: raw.publicCode || raw.code || "",
+    collectorNumber: raw.collectorNumber ?? null,
+    setId: raw.set || "",
+    setLabel: raw.setName || raw.set || "",
+    type: raw.type || "",
+    supertype: raw.supertype || null,
+    rarity: raw.rarity || "",
+    domain: Array.isArray(raw.domains) ? raw.domains : [],
+    energy: toNumber(raw.energy),
+    might: toNumber(raw.might),
+    power: toNumber(raw.power),
+    imageUrl: raw.imageUrl || null,
+    artist: raw.illustrator || "",
+    altArt: raw.isAltArt === true,
+    signature: raw.isSigned === true,
+    variant: raw.isVariant === true,
+    orientation: raw.orientation || "portrait",
+    text: raw.text || "",
+    textHtml: raw.textHtml || "",
+  };
+}
+
+// Keep one printing per card name, preferring the plain (non-alt, non-signed,
+// non-variant) version.
+function deduplicateCards(rawCards) {
+  const score = (c) => (c.isAltArt ? 10 : 0) + (c.isSigned ? 10 : 0) + (c.isVariant ? 5 : 0);
+  const seen = new Map();
+  for (const raw of rawCards) {
+    if (!raw.name) continue;
+    const key = raw.name.trim().toLowerCase();
+    const existing = seen.get(key);
+    if (!existing || score(raw) < score(existing)) seen.set(key, raw);
+  }
+  return [...seen.values()];
+}
+
+async function fetchCards() {
+  const r = await fetch(CARD_DATA_URL);
+  if (!r.ok) throw new Error(`Card database responded ${r.status}`);
+  const data = await r.json();
+  if (!Array.isArray(data)) throw new Error("Card database returned invalid data");
+  return { cards: deduplicateCards(data).map(parseCard) };
+}
 
 // ── DESIGN TOKENS ──────────────────────────────────────────────────────────
 // One small scale for type, spacing, radii and neutral/semantic colors.
@@ -336,10 +396,7 @@ async function loadCards() {
   if (loadPromise) return loadPromise;
 
   loadPromise = Promise.all([
-    fetch(`${PROXY_BASE}/api/cards`).then((r) => {
-      if (!r.ok) throw new Error(`Card proxy responded ${r.status}`);
-      return r.json();
-    }),
+    fetchCards(),
     loadLegendCharacterNames(),
   ])
     .then(([{ cards = [] }]) => {
@@ -537,7 +594,7 @@ function useCardStore() {
 
 // ── CARD UI PRIMITIVES ─────────────────────────────────────────────────────
 function proxiedImageUrl(url) {
-  return url ? `${PROXY_BASE}/api/image?url=${encodeURIComponent(url)}` : null;
+  return url ? `${IMAGE_PROXY}${encodeURIComponent(url)}` : null;
 }
 
 // Returns the proxied image src, or null once the image failed to load.
@@ -1048,7 +1105,7 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend...", mul
                 >
                   {leg.imageUrl ? (
                     <img
-                      src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(leg.imageUrl)}`}
+                      src={proxiedImageUrl(leg.imageUrl)}
                       alt={leg.name}
                       style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
                     />
@@ -1204,7 +1261,7 @@ function LegendDropdown({ value, onChange, placeholder = "Select legend...", mul
                   >
                     {leg.imageUrl ? (
                       <img
-                        src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(leg.imageUrl)}`}
+                        src={proxiedImageUrl(leg.imageUrl)}
                         alt={leg.name}
                         style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }}
                       />
@@ -2108,7 +2165,7 @@ function GuidePreview({ deckName, author, matchups, parsed, theme }) {
     >
       {bgCard?.imageUrl && (
         <img
-          src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(bgCard.imageUrl)}`}
+          src={proxiedImageUrl(bgCard.imageUrl)}
           alt=""
           style={{
             position: "absolute",
@@ -2773,7 +2830,7 @@ function LibraryCardTile({ card, count, section, canAdd, addTitle, onAdd, onRemo
       >
         {card.imageUrl && !fail ? (
           <img
-            src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(card.imageUrl)}`}
+            src={proxiedImageUrl(card.imageUrl)}
             alt={displayName}
             loading="lazy"
             onError={() => setFail(true)}
@@ -4185,7 +4242,7 @@ export default function App() {
 
       {bgLegend?.imageUrl && (
         <img
-          src={`${PROXY_BASE}/api/image?url=${encodeURIComponent(bgLegend.imageUrl)}`}
+          src={proxiedImageUrl(bgLegend.imageUrl)}
           alt=""
           style={{
             position: "fixed",
@@ -4260,7 +4317,7 @@ export default function App() {
         >
           <strong>⚠ Card data could not load.</strong>
           <span style={{ fontFamily: FONT_FAMILY.mono }}>
-            Start the proxy: <strong>npm install</strong> then <strong>node server.js</strong>
+            Check your internet connection and refresh the page.
           </span>
         </div>
       )}
